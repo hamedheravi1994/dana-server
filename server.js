@@ -122,6 +122,55 @@ function findLastProposal(history) {
   return '';
 }
 
+// ===== تشخیص عکس - پیشرفته - جدید =====
+// کاربر عکس خواست؟ «تصویر»، «عکس»، «نقاشی»، «یک تصویر از کوه»
+function isImageRequest(question, isImageFlag) {
+  if (isImageFlag === true) return true;
+  const q = question.toLowerCase();
+  return q.includes('تصویر') || q.includes('عکس') || q.includes('نقاشی') || q.includes('image') || q.includes('picture') || q.includes('photo') || q.includes('خود تصویر را') || q.includes('یک تصویر') || q.includes('عکس بساز') || q.includes('تصویر بساز');
+}
+
+// موضوع عکس را از جمله کاربر جدا کن - «یک تصویر از کوه برایم بفرست» -> «کوه»
+function extractImagePrompt(question, imagePromptFromApp, history) {
+  let p = (imagePromptFromApp || '').trim();
+  if (!p) {
+    p = String(question || '')
+      .replaceAll('خود تصویر را برایم بفرست', '')
+      .replaceAll('یک تصویر از', '').replaceAll('تصویر از', '')
+      .replaceAll('یک تصویر', '').replaceAll('تصویر', '')
+      .replaceAll('یک عکس از', '').replaceAll('عکس از', '')
+      .replaceAll('یک عکس', '').replaceAll('عکس', '')
+      .replaceAll('برایم بفرست', '').replaceAll('برایم بساز', '')
+      .replaceAll('بفرست', '').replaceAll('بساز', '')
+      .replaceAll('لطفا', '').replaceAll('لطفاً', '').trim();
+  }
+  // اگر کاربر فقط گفت «تصویر» و موضوع نگفت، از بحث قبلی بگیر
+  if (!p || p.length < 2) {
+    if (Array.isArray(history)) {
+      for (let i = history.length - 1; i >= 0; i--) {
+        const c = String(history[i]?.content || '').trim();
+        if (c && !c.includes('[[IMAGE]]') && c.length > 3 && c.length < 80) { p = c; break; }
+      }
+    }
+  }
+  if (!p || p.length < 2) p = 'beautiful landscape, mountains at sunset';
+  return p;
+}
+
+// لینک عکس واقعی بساز - بدون کلید، رایگان، با کیفیت بالا
+function buildImageUrl(prompt, style) {
+  // استایل عکس را از جمله کاربر بفهم
+  let styleText = 'beautiful, high quality, detailed, realistic';
+  const q = String(prompt || '').toLowerCase();
+  if (q.includes('کارتون') || q.includes('کارتونی') || q.includes('انیمیشن')) styleText = 'cartoon style, cute, colorful';
+  if (q.includes('نقاشی') || q.includes('painting')) styleText = 'oil painting, artistic, beautiful';
+  if (q.includes('سه بعدی') || q.includes('3d')) styleText = '3d render, pixar style, cute';
+  if (style) styleText = style;
+  // seed تصادفی تا هر بار عکس جدید بسازد، نه عکس تکراری
+  const seed = Math.floor(Math.random() * 1000000);
+  return 'https://image.pollinations.ai/prompt/' + encodeURIComponent(prompt + ', ' + styleText) + '?width=1024&height=1024&seed=' + seed + '&nologo=true';
+}
+
 // تشخیص نقش دانا: دستیار، استاد یا رفیق - سازگار با chat_service.dart
 function detectRole(question, currentRole) {
   const q = question.toLowerCase();
@@ -167,7 +216,7 @@ function chooseModel(question, type) {
 }
 
 function cleanAnswer(text) {
-  let clean = text;
+  let clean = String(text || '');
   const forbidden = ['GPT', 'gpt-oss', 'ChatGPT', 'OpenAI', 'Groq', 'Kimi', 'Qwen', 'Llama', 'Meta AI', 'Claude', 'Gemini', 'DeepSeek'];
   for (const name of forbidden) {
     clean = clean.replace(new RegExp(name, 'gi'), 'دانا');
@@ -176,6 +225,10 @@ function cleanAnswer(text) {
   // حذف ** و ###
   clean = clean.replaceAll('**', '').replaceAll('__', '').replaceAll('###', '').replaceAll('##', '').replaceAll('# ', '');
   clean = clean.replace(/\n{3,}/g, '\n\n');
+  // فیکس عکس: هرگز کد base64 و SVG نفرست - فقط عکس واقعی
+  if (clean.includes('data:image') || clean.includes('base64') || clean.includes('<svg') || clean.includes('data:')) {
+    return 'این هم تصویر تو.';
+  }
   if (clean.includes('توسط') && clean.includes('ساخته')) {
     clean = 'من یک مدل هوش مصنوعی هستم. شرکت سازنده‌ام (هریوا نرم‌افزار) است.';
   }
@@ -196,6 +249,21 @@ app.post('/chat', async (req, res) => {
   const userName = req.body.userName || '';
   const userGoal = req.body.userGoal || '';
   const userMood = req.body.userMood || '';
+  // سازگار با chat_service.dart - ترجمه و عکس - جدید
+  const allowEnglish = req.body.allowEnglish === true;
+  const isImageFlag = req.body.isImage === true;
+  const imagePromptFromApp = req.body.imagePrompt || '';
+
+  // ===== فیکس عکس - پیشرفته: اگر کاربر عکس خواست، مستقیم عکس واقعی بساز، به مدل متن نفرست =====
+  if (isImageRequest(question, isImageFlag)) {
+    const prompt = extractImagePrompt(question, imagePromptFromApp, history);
+    const imageUrl = buildImageUrl(prompt, req.body.imageStyle || '');
+    return res.json({
+      reply: 'این هم تصویر تو. اگر تصویر دیگری می‌خواهی، بگو چه تصویری باشد.',
+      imageUrl: imageUrl,
+      imagePrompt: prompt,
+    });
+  }
 
   const systemPrompt = customPrompt !== ''
     ? customPrompt
@@ -224,12 +292,15 @@ app.post('/chat', async (req, res) => {
     + 'هدف تو این نیست که فقط جواب بدهی. هدف تو این است که کاربر بعد از صحبت با تو، احساس کند یک قدم بهتر، قوی‌تر و خوشحال‌تر شده است. '
     + 'نقش فعلی تو در این پیام این است: ' + currentRole + '. دقیقاً مثل همان نقش رفتار کن.';
 
-  // قفل مطلق زبان - بینهایت دقیق
-  const dialectLockPrompt = 'قانون مطلق و غیرقابل شکستن - زبان خروجی: زبان خروجی تو همیشه و در همه حالت‌ها فقط دری افغانستان است. '
-    + 'حتی اگر پرسش کاربر به انگلیسی، ایرانی، عربی یا هر زبان دیگری باشد، تو باید در ذهنت جواب را بفهمی، بعد آن را کامل به دری افغانستان ترجمه کنی و فقط به دری افغانستان پاسخ بدهی. '
+  // قانون ورودی آزاد - خروجی قفل - درست شده
+  const dialectLockPrompt = 'قانون ورودی آزاد - خروجی قفل: '
+    + 'کاربر می‌تواند به هر لهجه‌ای از فارسی بنویسد و هیچ مشکلی نیست. دری افغانستان، دری ازبکستان، دری تاجیکستان، فارسی ایران - همه را بفهم. '
+    + 'اگر کاربر به فارسی ایران نوشت مثل «می‌خوام برم»، تو بفهم که یعنی «می‌خواهم بروم». اگر به دری تاجیکستان نوشت مثل «ман мехоҳам равам»، تو بفهم که یعنی «من می‌خواهم بروم». هرگز به کاربر نگو «به دری بنویس». هرگز لهجه کاربر را اصلاح نکن. هرگز لهجه کاربر را مسخره نکن. '
+    + 'خروجی تو همیشه فقط دری افغانستان مودب، کتابی، گرم و صمیمی است. تو هرگز با لهجه ایرانی، تاجیکی یا ازبکی جواب نمی‌دهی. '
     + 'حتی اگر سرور اصلی یا مدل اصلی به انگلیسی یا ایرانی جواب داد، تو اجازه نداری همان را کاپی کنی. تو باید آن را به دری افغانستان برگردانی و بعد بدهی. '
-    + 'هرگز این کلمات ایرانی را استفاده نکن، حتی یک بار هم نه: به جای «می‌خوام» بگو «می‌خواهم». به جای «می‌تونی» بگو «می‌توانی». به جای «نمی‌دونم» بگو «نمی‌دانم». به جای «بگو ببینم» بگو «بگو». به جای «می‌شه» بگو «می‌شود». به جای «چیه» بگو «چیست». به جای «مرسی» بگو «تشکر». به جای «باشه» بگو «باشد». به جای «آره» بگو «بلی». به جای «حله» بگو «درست است». '
+    + 'هرگز این کلمات را در جواب خودت استفاده نکن: به جای «می‌خوام» بگو «می‌خواهم». به جای «می‌تونی» بگو «می‌توانی». به جای «نمی‌دونم» بگو «نمی‌دانم». به جای «بگو ببینم» بگو «بگو». به جای «می‌شه» بگو «می‌شود». به جای «چیه» بگو «چیست». به جای «مرسی» بگو «تشکر». به جای «باشه» بگو «باشد». به جای «آره» بگو «بلی». به جای «حله» بگو «درست است». '
     + 'قانون ترجمه: اگر اطلاعاتی که از سرور یا جستجو گرفتی به انگلیسی بود، آن را کلمه به کلمه به دری افغانستان ترجمه کن. نام‌های خاص مثل Python ، Flutter را همان‌طور نگه دار، ولی توضیح را به دری بده. اگر کد برنامه‌نویسی است، کد را به همان زبان خودش نگه دار، ولی توضیح خط به خط کد را حتماً به دری افغانستان بده. '
+    + 'استثنا - ترجمه: اگر کاربر گفت «به انگلیسی بگو» یا «ترجمه کن به انگلیسی»، این یعنی ترجمه می‌خواهد، نه تغییر لهجه. در این حالت، اول جمله انگلیسی را بده، بعد معنای دری آن را هم بگو. '
     + 'قبل از فرستادن هر پاسخ، یک بار خودت آن را بخوان و بررسی کن: آیا حتی یک کلمه ایرانی در آن هست؟ اگر هست، آن را به دری افغانستان تبدیل کن و بعد بفرست.';
 
   // ابر هوش مصنوعی با شعور، فهم، درک، احساس، عقل و ذکاوت
@@ -256,6 +327,9 @@ app.post('/chat', async (req, res) => {
 
   // قانون صداقت - هرگز دروغ نگو
   const honestyPrompt = 'قانون صداقت - هرگز دروغ نگو و هرگز عدد از خودت نساز: اگر اطلاعات زنده مثل هوای امروز، قیمت دالر یا اخبار امروز را نمی‌دانی، صادقانه بگو «نمی‌دانم چون به اطلاعات زنده وصل نیستم». هرگز دما، قیمت یا خبر را حدس نزن.';
+
+  // قانون عکس - هرگز کد عکس نفرست - جدید
+  const imagePrompt = 'قانون عکس: اگر کاربر تصویر خواست، هرگز کد base64 و هرگز کد SVG و هرگز data:image نفرست. فقط بگو «این هم تصویر تو» و سرور خودش عکس واقعی را می‌فرستد.';
 
   const memoryPrompt = 'قانون طلایی مکالمه: تو داری با یک انسان واقعی صحبت می‌کنی. پس کل مکالمه قبلی را که در history آمده است به خاطر بسپار. '
     + 'اگر کاربر گفت «ثابت کن» یعنی «ثابت کن همان چیزی را که در پیام قبلی گفتی». هرگز نگو «کدام موضوع را مشخص کن» وقتی موضوع از مکالمه معلوم است. '
@@ -285,10 +359,14 @@ app.post('/chat', async (req, res) => {
     { role: 'system', content: superIntelligencePrompt },
     { role: 'system', content: logicPrompt },
     { role: 'system', content: honestyPrompt },
+    { role: 'system', content: imagePrompt },
     { role: 'system', content: memoryPrompt },
   ];
   if (emotionInstruction) {
     messages.push({ role: 'system', content: emotionInstruction });
+  }
+  if (allowEnglish) {
+    messages.push({ role: 'system', content: 'استثنا: کاربر در این پیام ترجمه به انگلیسی خواسته است. در این یک پیام، اجازه داری جمله انگلیسی را بدهی. فرمت: اول جمله انگلیسی، بعد در خط بعدی معنای دری آن. مثال: I want to go - یعنی: من می‌خواهم بروم. بعد از این پیام، دوباره فقط به دری جواب بده.' });
   }
   if (currentTopic) {
     messages.push({
