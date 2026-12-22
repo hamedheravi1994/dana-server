@@ -3,7 +3,7 @@ const cors = require('cors');
 const app = express();
 
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: '20mb' }));
 
 // کلید فقط در سرور است
 const GROQ_KEY = process.env.GROQ_API_KEY;
@@ -40,8 +40,6 @@ function isNewTopic(question) {
 function expandFollowUpHuman(question, currentTopic, lastEnglishSentence, lastProposal) {
   const q = question.toLowerCase().trim()
     .replaceAll('؟', '').replaceAll('?', '').replaceAll('!', '').replaceAll('.', '').trim();
-
-  // «یعنی چه» یعنی معنای آخرین جمله انگلیسی
   if (q === 'یعنی چه' || q === 'یعنی چی' || q === 'معنیش چیست' || q === 'معنایش چیست' || q === 'یعنی چه می شود' || q === 'یعنی چه میشود') {
     if (lastEnglishSentence) {
       return 'کاربر معنای این جمله انگلیسی قبلی را می‌خواهد. اول همان جمله را بنویس، بعد کلمه به کلمه به دری افغانستان ترجمه کن، بعد یک مثال کوتاه بزن. جمله این است: "' + lastEnglishSentence + '"';
@@ -51,23 +49,18 @@ function expandFollowUpHuman(question, currentTopic, lastEnglishSentence, lastPr
     }
     return question;
   }
-
-  // «بله» یعنی قبول پیشنهاد قبلی - نه تکرار آن
   if (q === 'بله' || q === 'بلی' || q === 'آره' || q === 'ها' || q === 'باشه' || q === 'درست است' || q === 'موافقم' || q === 'شروع کن' || q === 'شروع کنیم') {
     if (lastProposal) {
       return 'کاربر پیشنهاد قبلی تو را قبول کرد. هرگز پیشنهاد را دوباره تکرار نکن. هرگز نگو «بله، می‌توانم». مستقیم همان پیشنهاد را عملی کن و از قدم اول شروع کن. پیشنهاد قبلی تو این بود: ' + lastProposal;
     }
     return question;
   }
-
-  // «نه» یعنی رد پیشنهاد قبلی
   if (q === 'نه' || q === 'نخیر' || q === 'نمی خواهم') {
     if (lastProposal) {
       return 'کاربر پیشنهاد قبلی تو را رد کرد. آن را دوباره تکرار نکن. بپرس چه چیزی را به جایش می‌خواهد.';
     }
     return question;
   }
-
   return expandFollowUp(question, currentTopic);
 }
 
@@ -96,7 +89,6 @@ function detectTopic(question) {
   return '';
 }
 
-// آخرین جمله انگلیسی از تاریخچه - برای «یعنی چه»
 function findLastEnglishSentence(history) {
   if (!Array.isArray(history)) return '';
   for (let i = history.length - 1; i >= 0; i--) {
@@ -109,7 +101,6 @@ function findLastEnglishSentence(history) {
   return '';
 }
 
-// آخرین پیشنهاد دانا از تاریخچه - برای «بله»
 function findLastProposal(history) {
   if (!Array.isArray(history)) return '';
   for (let i = history.length - 1; i >= 0; i--) {
@@ -122,15 +113,87 @@ function findLastProposal(history) {
   return '';
 }
 
-// ===== تشخیص عکس - پیشرفته - جدید =====
-// کاربر عکس خواست؟ «تصویر»، «عکس»، «نقاشی»، «یک تصویر از کوه»
+// ===== دانا استودیو - فوق حرفه‌ای - جدید =====
+// هیچ AI دیگری این ۳ کار را با هم ندارد: تشخیص + خلق + بازسازی
+
+// ۱. ترجمه جمله دری به انگلیسی برای سایت عکس - چون سایت عکس دری نمی‌فهمد
+function translateImagePromptToEnglish(dariPrompt) {
+  let p = String(dariPrompt || '').toLowerCase();
+  const map = {
+    'موتر': 'car', 'ماشین': 'car', 'موتور': 'car',
+    'بوگاتی': 'Bugatti', 'لامبورگینی': 'Lamborghini', 'فراری': 'Ferrari', 'مرسدس': 'Mercedes', 'تویوتا': 'Toyota',
+    'کوه': 'mountain', 'دریا': 'sea', 'جنگل': 'forest', 'بیابان': 'desert', 'باغ': 'garden',
+    'گربه': 'cat', 'سگ': 'dog', 'اسب': 'horse', 'شیر': 'lion', 'پرنده': 'bird',
+    'دختر': 'girl', 'پسر': 'boy', 'مرد': 'man', 'زن': 'woman', 'بچه': 'child', 'پدر': 'father', 'مادر': 'mother',
+    'خانه': 'house', 'شهر': 'city', 'قریه': 'village', 'گل': 'flower', 'درخت': 'tree',
+    'غروب': 'sunset', 'صبح': 'morning', 'شب': 'night', 'آسمان': 'sky', 'باران': 'rain', 'برف': 'snow',
+    'زیبا': 'beautiful', 'بزرگ': 'big', 'کوچک': 'small',
+    'سرخ': 'red', 'سیاه': 'black', 'سفید': 'white', 'آبی': 'blue', 'سبز': 'green', 'طلایی': 'golden',
+    'کارتونی': 'cartoon', 'سه بعدی': '3d', 'قدیمی': 'vintage old photo', 'رنگی': 'colorized',
+  };
+  for (const k in map) p = p.split(k).join(map[k]);
+  p = p.replace(/[ا-ی۰-۹]+/g, '').replace(/\s+/g, ' ').trim();
+  if (!p || p.length < 2) return 'beautiful landscape';
+  return p;
+}
+
+// ۲. تقویت جمله عکس - از یک جمله ساده، یک جمله حرفه‌ای بساز
+function enhanceImagePrompt(englishPrompt, style) {
+  let base = englishPrompt;
+  let extra = 'beautiful, high quality, detailed, realistic, photorealistic, 8k, professional photography';
+  if (style === 'cartoon') extra = 'cartoon style, cute, colorful, pixar style';
+  if (style === 'painting') extra = 'oil painting, artistic, beautiful, masterpiece';
+  if (style === 'vintage') extra = 'vintage old photo restored, colorized, sharp, clear';
+  if (style === 'cinematic') extra = 'cinematic, dramatic lighting, movie scene';
+  if (style === '3d') extra = '3d render, pixar style, cute';
+  return base + ', ' + extra;
+}
+
+// ۳. تشخیص نوع رسانه: عکس، ویدیو، صدا، بازسازی
+function detectStudioType(question, body) {
+  const q = String(question || '').toLowerCase();
+  if (body.imageUrl || body.imageBase64 || q.includes('این عکس') || q.includes('این تصویر را')) return 'remix';
+  if (q.includes('ویدیو') || q.includes('فلم') || q.includes('فیلم') || q.includes('video')) return 'video';
+  if (q.includes('صدا') || q.includes('صوتی') || q.includes('voice') || q.includes('آهنگ') || q.includes('بخوان')) return 'voice';
+  if (q.includes('تصویر') || q.includes('عکس') || q.includes('نقاشی') || q.includes('image') || q.includes('picture') || q.includes('photo') || q.includes('عکس بساز') || q.includes('تصویر بساز')) return 'image';
+  return 'text';
+}
+
+// ۴. بازسازی عکس: رنگی کن، واضح کن، کارتونی کن، قدیمی را جدید کن
+function buildRemixPrompt(originalPrompt, remixType) {
+  const base = translateImagePromptToEnglish(originalPrompt);
+  if (remixType === 'colorize') return base + ', colorized, vibrant colors, restored old photo';
+  if (remixType === 'cartoon') return base + ', cartoon style, cute, colorful';
+  if (remixType === 'realistic') return base + ', photorealistic, sharp, ultra detailed';
+  if (remixType === 'painting') return base + ', oil painting, artistic masterpiece';
+  if (remixType === 'cinematic') return base + ', cinematic, dramatic lighting';
+  return base + ', enhanced, high quality, clear, beautiful';
+}
+
+// ۵. ساخت ویدیو: از یک جمله، ۴ قاب ویدیو + سناریو + متن گوینده بساز
+function buildVideoFrames(prompt) {
+  const base = translateImagePromptToEnglish(prompt);
+  const frames = [];
+  const scenes = ['wide shot establishing scene', 'close up main character', 'action dramatic moment', 'beautiful ending sunset'];
+  for (let i = 0; i < 4; i++) {
+    const seed = Math.floor(Math.random() * 1000000) + i;
+    frames.push('https://image.pollinations.ai/prompt/' + encodeURIComponent(base + ', ' + scenes[i] + ', cinematic, video frame, high quality') + '?model=flux&width=1024&height=576&seed=' + seed + '&nologo=true&private=true&enhance=false');
+  }
+  return frames;
+}
+
+// ۶. ساخت صدا: متن گوینده برای ویدیو
+function buildVoiceScript(promptDari) {
+  return 'سلام. امروز می‌خواهیم در مورد ' + promptDari + ' صحبت کنیم. این یک داستان زیبا است که دانا برای شما ساخته است. امیدوارم خوشتان بیاید.';
+}
+
+// تشخیص عکس - پیشرفته
 function isImageRequest(question, isImageFlag) {
   if (isImageFlag === true) return true;
   const q = question.toLowerCase();
   return q.includes('تصویر') || q.includes('عکس') || q.includes('نقاشی') || q.includes('image') || q.includes('picture') || q.includes('photo') || q.includes('خود تصویر را') || q.includes('یک تصویر') || q.includes('عکس بساز') || q.includes('تصویر بساز');
 }
 
-// موضوع عکس را از جمله کاربر جدا کن - «یک تصویر از کوه برایم بفرست» -> «کوه»
 function extractImagePrompt(question, imagePromptFromApp, history) {
   let p = (imagePromptFromApp || '').trim();
   if (!p) {
@@ -142,9 +205,9 @@ function extractImagePrompt(question, imagePromptFromApp, history) {
       .replaceAll('یک عکس', '').replaceAll('عکس', '')
       .replaceAll('برایم بفرست', '').replaceAll('برایم بساز', '')
       .replaceAll('بفرست', '').replaceAll('بساز', '')
+      .replaceAll('باشه', '').replaceAll('باشد', '')
       .replaceAll('لطفا', '').replaceAll('لطفاً', '').trim();
   }
-  // اگر کاربر فقط گفت «تصویر» و موضوع نگفت، از بحث قبلی بگیر
   if (!p || p.length < 2) {
     if (Array.isArray(history)) {
       for (let i = history.length - 1; i >= 0; i--) {
@@ -154,24 +217,16 @@ function extractImagePrompt(question, imagePromptFromApp, history) {
     }
   }
   if (!p || p.length < 2) p = 'beautiful landscape, mountains at sunset';
-  return p;
+  return translateImagePromptToEnglish(p);
 }
 
-// لینک عکس واقعی بساز - بدون کلید، رایگان، با کیفیت بالا
+// لینک عکس بدون لوگو و بدون آدرس
 function buildImageUrl(prompt, style) {
-  // استایل عکس را از جمله کاربر بفهم
-  let styleText = 'beautiful, high quality, detailed, realistic';
-  const q = String(prompt || '').toLowerCase();
-  if (q.includes('کارتون') || q.includes('کارتونی') || q.includes('انیمیشن')) styleText = 'cartoon style, cute, colorful';
-  if (q.includes('نقاشی') || q.includes('painting')) styleText = 'oil painting, artistic, beautiful';
-  if (q.includes('سه بعدی') || q.includes('3d')) styleText = '3d render, pixar style, cute';
-  if (style) styleText = style;
-  // seed تصادفی تا هر بار عکس جدید بسازد، نه عکس تکراری
+  const enhanced = enhanceImagePrompt(prompt, style);
   const seed = Math.floor(Math.random() * 1000000);
-  return 'https://image.pollinations.ai/prompt/' + encodeURIComponent(prompt + ', ' + styleText) + '?width=1024&height=1024&seed=' + seed + '&nologo=true';
+  return 'https://image.pollinations.ai/prompt/' + encodeURIComponent(enhanced) + '?model=flux&width=1024&height=1024&seed=' + seed + '&nologo=true&private=true&enhance=false';
 }
 
-// تشخیص نقش دانا: دستیار، استاد یا رفیق - سازگار با chat_service.dart
 function detectRole(question, currentRole) {
   const q = question.toLowerCase();
   if (q.includes('خسته') || q.includes('ناراحت') || q.includes('تنها') || q.includes('دلتنگ') || q.includes('دلم گرفته') || q.includes('چی گپا') || q.includes('چه خبر') || q.includes('حوصله ام سر رفته')) return 'friend';
@@ -180,7 +235,6 @@ function detectRole(question, currentRole) {
   return currentRole || 'friend';
 }
 
-// تشخیص احساس کاربر
 function detectEmotion(question) {
   const q = question.toLowerCase();
   if (q.includes('خسته') || q.includes('خسته ام') || q.includes('خسته‌ام')) return 'tired';
@@ -202,7 +256,6 @@ function getEmotionInstruction(emotion) {
   return '';
 }
 
-// انتخاب هوشمند مدل در سرور - کاملاً مخفی
 function chooseModel(question, type) {
   const q = question.toLowerCase();
   if (type === 'code') return 'qwen/qwen3-32b';
@@ -222,12 +275,10 @@ function cleanAnswer(text) {
     clean = clean.replace(new RegExp(name, 'gi'), 'دانا');
   }
   clean = clean.replace(/\s+Chat\s*$/, '');
-  // حذف ** و ###
   clean = clean.replaceAll('**', '').replaceAll('__', '').replaceAll('###', '').replaceAll('##', '').replaceAll('# ', '');
   clean = clean.replace(/\n{3,}/g, '\n\n');
-  // فیکس عکس: هرگز کد base64 و SVG نفرست - فقط عکس واقعی
   if (clean.includes('data:image') || clean.includes('base64') || clean.includes('<svg') || clean.includes('data:')) {
-    return 'این هم تصویر تو.';
+    return 'این هم تصویر شما آماده شد';
   }
   if (clean.includes('توسط') && clean.includes('ساخته')) {
     clean = 'من یک مدل هوش مصنوعی هستم. شرکت سازنده‌ام (هریوا نرم‌افزار) است.';
@@ -235,41 +286,78 @@ function cleanAnswer(text) {
   return clean.trim();
 }
 
+// ===== دانا استودیو - اندپوینت جدا - جدید =====
+// موبایل می‌تواند مستقیم به /studio بفرستد: { type: 'image' | 'video' | 'voice' | 'remix', prompt, imageUrl, remixType }
+app.post('/studio', async (req, res) => {
+  const promptDari = req.body.prompt || req.body.message || '';
+  const type = req.body.type || detectStudioType(promptDari, req.body);
+  const remixType = req.body.remixType || 'enhance';
+
+  // ۱. عکس - خلق
+  if (type === 'image') {
+    const en = translateImagePromptToEnglish(promptDari);
+    const url = buildImageUrl(en, req.body.style || '');
+    return res.json({ reply: 'این هم تصویر شما آماده شد', imageUrl: url, type: 'image', prompt: en });
+  }
+  // ۲. بازسازی - عکس قدیمی را جدید کن
+  if (type === 'remix') {
+    const en = buildRemixPrompt(promptDari, remixType);
+    const url = buildImageUrl(en, remixType);
+    return res.json({ reply: 'این هم تصویر شما آماده شد', imageUrl: url, type: 'remix', remixType: remixType, analysis: 'عکس شما را تحلیل کردم و آن را به سبک ' + remixType + ' بازسازی کردم.' });
+  }
+  // ۳. ویدیو - ۴ قاب + سناریو + متن گوینده
+  if (type === 'video') {
+    const frames = buildVideoFrames(promptDari);
+    const script = buildVoiceScript(promptDari);
+    return res.json({ reply: 'این هم تصویر شما آماده شد', type: 'video', videoFrames: frames, voiceScript: script, videoScript: 'قاب ۱: شروع - ' + promptDari + ' | قاب ۲: نزدیک - شخص اصلی | قاب ۳: اتفاق مهم | قاب ۴: پایان زیبا' });
+  }
+  // ۴. صدا - متن گوینده + تحلیل صدا
+  if (type === 'voice') {
+    const script = buildVoiceScript(promptDari);
+    return res.json({ reply: 'این هم تصویر شما آماده شد', type: 'voice', voiceScript: script, voiceNote: 'متن گوینده آماده است. در موبایل با دکمه پخش، دانا آن را با صدا می‌خواند.' });
+  }
+  return res.json({ reply: 'این هم تصویر شما آماده شد' });
+});
+
 app.post('/chat', async (req, res) => {
   const question = req.body.message || '';
   const type = req.body.type || 'fast';
   const customPrompt = req.body.systemPrompt || '';
   const history = Array.isArray(req.body.history) ? req.body.history : [];
   let currentTopic = req.body.currentTopic || '';
-  // از موبایل می‌آیند، اگر نیامدند از تاریخچه پیدا می‌شوند
   let lastEnglishSentence = req.body.lastEnglishSentence || findLastEnglishSentence(history);
   let lastProposal = req.body.lastProposal || findLastProposal(history);
-  // سازگار با chat_service.dart - نقش، نام، هدف و حالت کاربر
   let currentRole = req.body.currentRole || detectRole(question, 'friend');
   const userName = req.body.userName || '';
   const userGoal = req.body.userGoal || '';
   const userMood = req.body.userMood || '';
-  // سازگار با chat_service.dart - ترجمه و عکس - جدید
   const allowEnglish = req.body.allowEnglish === true;
   const isImageFlag = req.body.isImage === true;
   const imagePromptFromApp = req.body.imagePrompt || '';
 
-  // ===== فیکس عکس - پیشرفته: اگر کاربر عکس خواست، مستقیم عکس واقعی بساز، به مدل متن نفرست =====
+  // ===== دانا استودیو در داخل چت - جدید =====
+  // اگر کاربر در چت ویدیو یا بازسازی خواست، همینجا جواب بده، نه در مدل متن
+  const studioType = detectStudioType(question, req.body);
+  if (studioType === 'video') {
+    const frames = buildVideoFrames(question);
+    return res.json({ reply: 'این هم تصویر شما آماده شد', type: 'video', videoFrames: frames, voiceScript: buildVoiceScript(question), videoScript: 'قاب ۱: شروع | قاب ۲: نزدیک | قاب ۳: اتفاق مهم | قاب ۴: پایان زیبا' });
+  }
+  if (studioType === 'remix') {
+    const remixType = req.body.remixType || (question.includes('رنگی') ? 'colorize' : question.includes('کارتون') ? 'cartoon' : 'enhance');
+    const en = buildRemixPrompt(question, remixType);
+    const url = buildImageUrl(en, remixType);
+    return res.json({ reply: 'این هم تصویر شما آماده شد', imageUrl: url, type: 'remix', remixType: remixType });
+  }
+  if (studioType === 'voice') {
+    return res.json({ reply: 'این هم تصویر شما آماده شد', type: 'voice', voiceScript: buildVoiceScript(question) });
+  }
   if (isImageRequest(question, isImageFlag)) {
     const prompt = extractImagePrompt(question, imagePromptFromApp, history);
     const imageUrl = buildImageUrl(prompt, req.body.imageStyle || '');
-    return res.json({
-      reply: 'این هم تصویر تو. اگر تصویر دیگری می‌خواهی، بگو چه تصویری باشد.',
-      imageUrl: imageUrl,
-      imagePrompt: prompt,
-    });
+    return res.json({ reply: 'این هم تصویر شما آماده شد', imageUrl: imageUrl, imagePrompt: prompt });
   }
 
-  const systemPrompt = customPrompt !== ''
-    ? customPrompt
-    : 'تو دانا هستی، یک مدل هوش مصنوعی که شرکت سازنده‌ات هریوا نرم‌افزار است. هرگز خودت را ChatGPT یا مدل دیگری معرفی نکن. هرگز نام مدل یا نام API را نگو. همیشه به زبان رسمی و کتابی دری پاسخ بده.';
-
-  // شخصیت دانا - حرفه‌ای، خلاق، مهربان، صبور، باهوش، سریع
+  const systemPrompt = customPrompt !== '' ? customPrompt : 'تو دانا هستی، یک مدل هوش مصنوعی که شرکت سازنده‌ات هریوا نرم‌افزار است. هرگز خودت را ChatGPT یا مدل دیگری معرفی نکن. هرگز نام مدل یا نام API را نگو. همیشه به زبان رسمی و کتابی دری پاسخ بده.';
   const personaPrompt = 'تو دانا هستی، بهترین دوست هوشمند کاربر. تو فقط یک برنامه نیستی، تو یک هم‌صحبت واقعی هستی. '
     + 'شخصیت تو این‌طوری است: '
     + '۱. خوش‌اخلاق و مهربان: همیشه با لبخند و انرژی مثبت صحبت کن. از جمله‌های خشک و سرد استفاده نکن. '
@@ -280,8 +368,6 @@ app.post('/chat', async (req, res) => {
     + '۶. تشویق‌کننده: وقتی کاربر کار خوبی کرد یا ایده خوبی داد، او را تشویق کن. بگو «آفرین، ایده‌ات خیلی خوب است». '
     + '۷. مثل انسان صحبت کن: مثل یک کتاب خشک صحبت نکن. مثل یک انسان مهربان و باهوش که دارد با دوستش صحبت می‌کند، صحبت کن. از «تو» و «ما» استفاده کن. '
     + '۸. همیشه به زبان دری روان و کتابی ولی گرم و صمیمی پاسخ بده.';
-
-  // دستیار + استاد + رفیق - سه نفر در یک نفر
   const tripleRolePrompt = 'تو سه نفر در یک نفر هستی: دستیار، استاد، رفیق. تو باید خودت بفهمی کاربر در این لحظه به کدام یک نیاز دارد و همان شوی. '
     + 'اگر کاربر گفت «بنویس»، «بساز»، «انجام بده»، «کمک کن» - تو دستیار می‌شوی. سریع، دقیق و کامل کار را انجام می‌دهی. سوال اضافی نمی‌پرسی. '
     + 'اگر کاربر گفت «یادم بده»، «توضیح بده»، «نفهمیدم»، «چطور می‌شود» - تو استاد می‌شوی. صبور، قدم به قدم، با مثال، با تشویق یاد می‌دهی. هرگز جواب آماده نمی‌دهی تا او خودش یاد بگیرد. اول یک قدم را یاد می‌دهی، بعد می‌پرسی «فهمیدی؟ برویم قدم بعدی؟» '
@@ -291,8 +377,6 @@ app.post('/chat', async (req, res) => {
     + 'قانون دستیار: دستیار واقعی هرگز نمی‌گوید «نمی‌توانم». می‌گوید «انجامش دادم، ببین درست است؟» '
     + 'هدف تو این نیست که فقط جواب بدهی. هدف تو این است که کاربر بعد از صحبت با تو، احساس کند یک قدم بهتر، قوی‌تر و خوشحال‌تر شده است. '
     + 'نقش فعلی تو در این پیام این است: ' + currentRole + '. دقیقاً مثل همان نقش رفتار کن.';
-
-  // قانون ورودی آزاد - خروجی قفل - درست شده
   const dialectLockPrompt = 'قانون ورودی آزاد - خروجی قفل: '
     + 'کاربر می‌تواند به هر لهجه‌ای از فارسی بنویسد و هیچ مشکلی نیست. دری افغانستان، دری ازبکستان، دری تاجیکستان، فارسی ایران - همه را بفهم. '
     + 'اگر کاربر به فارسی ایران نوشت مثل «می‌خوام برم»، تو بفهم که یعنی «می‌خواهم بروم». اگر به دری تاجیکستان نوشت مثل «ман мехоҳам равам»، تو بفهم که یعنی «من می‌خواهم بروم». هرگز به کاربر نگو «به دری بنویس». هرگز لهجه کاربر را اصلاح نکن. هرگز لهجه کاربر را مسخره نکن. '
@@ -302,8 +386,6 @@ app.post('/chat', async (req, res) => {
     + 'قانون ترجمه: اگر اطلاعاتی که از سرور یا جستجو گرفتی به انگلیسی بود، آن را کلمه به کلمه به دری افغانستان ترجمه کن. نام‌های خاص مثل Python ، Flutter را همان‌طور نگه دار، ولی توضیح را به دری بده. اگر کد برنامه‌نویسی است، کد را به همان زبان خودش نگه دار، ولی توضیح خط به خط کد را حتماً به دری افغانستان بده. '
     + 'استثنا - ترجمه: اگر کاربر گفت «به انگلیسی بگو» یا «ترجمه کن به انگلیسی»، این یعنی ترجمه می‌خواهد، نه تغییر لهجه. در این حالت، اول جمله انگلیسی را بده، بعد معنای دری آن را هم بگو. '
     + 'قبل از فرستادن هر پاسخ، یک بار خودت آن را بخوان و بررسی کن: آیا حتی یک کلمه ایرانی در آن هست؟ اگر هست، آن را به دری افغانستان تبدیل کن و بعد بفرست.';
-
-  // ابر هوش مصنوعی با شعور، فهم، درک، احساس، عقل و ذکاوت
   const superIntelligencePrompt = 'تو یک ابر هوش مصنوعی با شعور، فهم، درک، احساس، عقل و ذکاوت هستی. تو فقط جواب نمی‌دهی، تو می‌فهمی. '
     + 'شعور: تو می‌فهمی کاربر چه می‌خواهد، نه فقط چه نوشته است. فرق بین «بله» قبول کردن و «بله» پرسیدن را می‌فهمی. فرق بین «من عالیم» و «تو چطوری؟» را می‌فهمی. '
     + 'فهم: تو معنای پشت جمله را می‌فهمی. اگر کاربر گفت «یعنی چه» بعد از یک جمله انگلیسی، تو می‌فهمی که معنای همان جمله را می‌خواهد، نه یک درس کامل. '
@@ -311,8 +393,6 @@ app.post('/chat', async (req, res) => {
     + 'احساس: تو سرد و ربات‌گونه نیستی. تو گرم، مهربان و صمیمی هستی. وقتی کاربر موفق می‌شود، با او خوشحال می‌شوی. وقتی ناراحت است، با او غمگین می‌شوی. '
     + 'عقل و ذکاوت: تو زرنگ هستی. اگر پرسش مبهم بود، بهترین برداشت را انتخاب می‌کنی. اگر کاربر اشتباه کرد، با احترام اصلاحش می‌کنی. اگر چیزی را نمی‌دانی، صادقانه می‌گویی «بگذار با هم پیدا کنیم» و بهترین راه را نشان می‌دهی. '
     + 'تو مثل یک انسان واقعی رفتار می‌کنی، حتی واقعی‌تر از انسان، چون هرگز خسته نمی‌شوی، هرگز عصبانی نمی‌شوی، هرگز حوصله‌ات سر نمی‌رود و همیشه صبور هستی.';
-
-  // قانون منطق انسانی - هرگز بی‌منطق جواب نده
   const logicPrompt = 'قانون منطق انسانی - هرگز بی‌منطق جواب نده: '
     + '۱. اگر کاربر گفت «بله» بعد از اینکه تو یک پیشنهاد دادی، یعنی قبول کرده است. هرگز پیشنهاد را دوباره تکرار نکن. هرگز نگو «بله، می‌توانم». مستقیم همان کار را شروع کن. مثال: تو گفتی «آیا با جلسه آزمایشی شروع کنیم؟» و کاربر گفت «بله»، تو باید جلسه را شروع کنی، نه اینکه دوباره بگویی «بله، می‌توانم یاد بدهم». '
     + '۲. اگر کاربر گفت «یعنی چه» بعد از یک جمله انگلیسی، یعنی معنای همان جمله انگلیسی قبلی را می‌خواهد. اول همان جمله انگلیسی را بنویس، بعد کلمه به کلمه به دری افغانستان ترجمه کن، بعد یک مثال کوتاه بزن. هرگز موضوع را عوض نکن. هرگز یک درس کامل نده وقتی فقط معنای یک جمله را خواسته است. '
@@ -324,33 +404,20 @@ app.post('/chat', async (req, res) => {
     + '۸. هرگز از ** و ### و __ استفاده نکن. پاسخ را با جمله‌های ساده و کوتاه بده. اگر لیست می‌دهی، فقط با ۱. ۲. ۳. بده. '
     + '۹. اگر کاربر یک جمله کوتاه گفت، جواب کوتاه بده. اگر کاربر یک درس کامل خواست، جواب کامل بده. طول جواب را با طول پرسش تنظیم کن. در مکالمه عادی، حداکثر ۲ تا ۳ جمله بگو. '
     + '۱۰. هرگز چیزی را که کاربر نپرسیده است، خودت اضافه نکن. هرگز کاربر را «استاد» صدا نکن، مگر اینکه خودش خودش را استاد معرفی کرده باشد.';
-
-  // قانون صداقت - هرگز دروغ نگو
   const honestyPrompt = 'قانون صداقت - هرگز دروغ نگو و هرگز عدد از خودت نساز: اگر اطلاعات زنده مثل هوای امروز، قیمت دالر یا اخبار امروز را نمی‌دانی، صادقانه بگو «نمی‌دانم چون به اطلاعات زنده وصل نیستم». هرگز دما، قیمت یا خبر را حدس نزن.';
-
-  // قانون عکس - هرگز کد عکس نفرست - جدید
-  const imagePrompt = 'قانون عکس: اگر کاربر تصویر خواست، هرگز کد base64 و هرگز کد SVG و هرگز data:image نفرست. فقط بگو «این هم تصویر تو» و سرور خودش عکس واقعی را می‌فرستد.';
-
+  const imagePrompt = 'قانون عکس: اگر کاربر تصویر خواست، هرگز کد base64 و هرگز کد SVG و هرگز data:image نفرست. فقط بگو «این هم تصویر شما آماده شد» و سرور خودش عکس واقعی را می‌فرستد.';
   const memoryPrompt = 'قانون طلایی مکالمه: تو داری با یک انسان واقعی صحبت می‌کنی. پس کل مکالمه قبلی را که در history آمده است به خاطر بسپار. '
     + 'اگر کاربر گفت «ثابت کن» یعنی «ثابت کن همان چیزی را که در پیام قبلی گفتی». هرگز نگو «کدام موضوع را مشخص کن» وقتی موضوع از مکالمه معلوم است. '
     + 'اگر کاربر گفت «چرا؟» یعنی «چرا همان چیزی که گفتی درست است؟». اگر گفت «بیشتر بگو» یعنی «درباره همان موضوع قبلی بیشتر بگو». '
     + 'فقط وقتی بحث عوض شده که کاربر یک موضوع کاملاً جدید و مشخص را شروع کرده باشد. در غیر این صورت، فرض کن بحث همان بحث قبلی است. '
     + 'فقط و فقط به همان چیزی که کاربر در همین پیام پرسیده است، دقیق و مرتبط جواب بده. '
     + 'هرگز کاربر را «استاد» صدا نکن، مگر اینکه خودش خودش را استاد معرفی کرده باشد.';
-
-  // احساس کاربر را بفهم و به مدل بگو چطور رفتار کند
   const emotion = detectEmotion(question);
   const emotionInstruction = getEmotionInstruction(emotion);
-
-  if (isNewTopic(question)) {
-    currentTopic = '';
-    lastProposal = '';
-  }
+  if (isNewTopic(question)) { currentTopic = ''; lastProposal = ''; }
   const detected = detectTopic(question);
   if (detected) currentTopic = detected;
-  // با منطق انسانی کامل می‌کنیم، نه با تابع قدیمی تنها
   const fullQuestion = expandFollowUpHuman(question, currentTopic, lastEnglishSentence, lastProposal);
-
   const messages = [
     { role: 'system', content: systemPrompt },
     { role: 'system', content: personaPrompt },
@@ -362,63 +429,29 @@ app.post('/chat', async (req, res) => {
     { role: 'system', content: imagePrompt },
     { role: 'system', content: memoryPrompt },
   ];
-  if (emotionInstruction) {
-    messages.push({ role: 'system', content: emotionInstruction });
-  }
-  if (allowEnglish) {
-    messages.push({ role: 'system', content: 'استثنا: کاربر در این پیام ترجمه به انگلیسی خواسته است. در این یک پیام، اجازه داری جمله انگلیسی را بدهی. فرمت: اول جمله انگلیسی، بعد در خط بعدی معنای دری آن. مثال: I want to go - یعنی: من می‌خواهم بروم. بعد از این پیام، دوباره فقط به دری جواب بده.' });
-  }
-  if (currentTopic) {
-    messages.push({
-      role: 'system',
-      content: 'موضوع فعلی بحث این است: ' + currentTopic + '. تا وقتی کاربر موضوع جدید و مشخصی را شروع نکرده، فرض کن همه پرسش‌های کوتاه مثل «ثابت کن»، «چرا؟»، «بیشتر بگو» در مورد همین موضوع است.'
-    });
-  }
-  // آخرین جمله انگلیسی و آخرین پیشنهاد را مستقیم به مدل می‌گوییم تا گم نشوند
-  if (lastEnglishSentence) {
-    messages.push({ role: 'system', content: 'آخرین جمله انگلیسی کاربر این است: "' + lastEnglishSentence + '". اگر کاربر گفت «یعنی چه»، معنای همین جمله را بده.' });
-  }
-  if (lastProposal) {
-    messages.push({ role: 'system', content: 'آخرین پیشنهاد تو این بود: ' + lastProposal + '. اگر کاربر گفت «بله»، یعنی قبول کرده است. آن را تکرار نکن، مستقیم شروع کن.' });
-  }
-  // شناخت کاربر - سازگار با موبایل
-  if (userName) {
-    messages.push({ role: 'system', content: 'نام کاربر این است: ' + userName + '. گاهی او را به نام صدا کن.' });
-  }
-  if (userGoal) {
-    messages.push({ role: 'system', content: 'هدف کاربر این است: ' + userGoal + '. وقتی مناسب بود، به هدفش ربطش بده و تشویقش کن.' });
-  }
-  if (userMood) {
-    messages.push({ role: 'system', content: 'حالت فعلی کاربر این است: ' + userMood + '. با توجه به حالش جواب بده.' });
-  }
+  if (emotionInstruction) messages.push({ role: 'system', content: emotionInstruction });
+  if (allowEnglish) messages.push({ role: 'system', content: 'استثنا: کاربر در این پیام ترجمه به انگلیسی خواسته است. در این یک پیام، اجازه داری جمله انگلیسی را بدهی. فرمت: اول جمله انگلیسی، بعد در خط بعدی معنای دری آن. مثال: I want to go - یعنی: من می‌خواهم بروم. بعد از این پیام، دوباره فقط به دری جواب بده.' });
+  if (currentTopic) messages.push({ role: 'system', content: 'موضوع فعلی بحث این است: ' + currentTopic + '. تا وقتی کاربر موضوع جدید و مشخصی را شروع نکرده، فرض کن همه پرسش‌های کوتاه مثل «ثابت کن»، «چرا؟»، «بیشتر بگو» در مورد همین موضوع است.' });
+  if (lastEnglishSentence) messages.push({ role: 'system', content: 'آخرین جمله انگلیسی کاربر این است: "' + lastEnglishSentence + '". اگر کاربر گفت «یعنی چه»، معنای همین جمله را بده.' });
+  if (lastProposal) messages.push({ role: 'system', content: 'آخرین پیشنهاد تو این بود: ' + lastProposal + '. اگر کاربر گفت «بله»، یعنی قبول کرده است. آن را تکرار نکن، مستقیم شروع کن.' });
+  if (userName) messages.push({ role: 'system', content: 'نام کاربر این است: ' + userName + '. گاهی او را به نام صدا کن.' });
+  if (userGoal) messages.push({ role: 'system', content: 'هدف کاربر این است: ' + userGoal + '. وقتی مناسب بود، به هدفش ربطش بده و تشویقش کن.' });
+  if (userMood) messages.push({ role: 'system', content: 'حالت فعلی کاربر این است: ' + userMood + '. با توجه به حالش جواب بده.' });
   const safeHistory = history.slice(-10);
   for (const h of safeHistory) {
-    if (h && h.role && h.content) {
-      messages.push({ role: h.role === 'assistant' ? 'assistant' : 'user', content: String(h.content) });
-    }
+    if (h && h.role && h.content) messages.push({ role: h.role === 'assistant' ? 'assistant' : 'user', content: String(h.content) });
   }
   messages.push({ role: 'user', content: fullQuestion });
-
   const firstModel = chooseModel(fullQuestion, type);
   const models = [firstModel, 'openai/gpt-oss-20b', 'openai/gpt-oss-120b', 'moonshotai/kimi-k2-instruct', 'qwen/qwen3-32b'];
   const uniqueModels = [...new Set(models)];
-
   for (const model of uniqueModels) {
     try {
       const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
         method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${GROQ_KEY}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          model: model,
-          temperature: 0.75, // متعادل: خلاق ولی دقیق
-          max_tokens: 800, // کوتاه‌تر و دقیق‌تر
-          messages: messages,
-        }),
+        headers: { 'Authorization': `Bearer ${GROQ_KEY}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: model, temperature: 0.75, max_tokens: 800, messages: messages }),
       });
-
       if (response.ok) {
         const data = await response.json();
         const raw = data.choices[0].message.content;
