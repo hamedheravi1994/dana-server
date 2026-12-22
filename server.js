@@ -37,6 +37,8 @@ function cleanAnswer(text) {
 
 app.post('/chat', async (req, res) => {
   const question = req.body.message || '';
+  const type = req.body.type || 'fast';
+const customPrompt = req.body.systemPrompt || '';
   const firstModel = chooseModel(question);
   const models = [firstModel, 'openai/gpt-oss-20b', 'openai/gpt-oss-120b', 'moonshotai/kimi-k2-instruct', 'qwen/qwen3-32b'];
   const uniqueModels = [...new Set(models)];
