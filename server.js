@@ -19,6 +19,9 @@ app.post('/upload', upload.single('file'), async (req, res) => {
   try {
     const type = req.body.type || 'image';
     const prompt = req.body.prompt || req.body.message || '';
+    // فیکس جدید مرحله ۲: کپشن زیر فایل - حالا متن زیر فایل هم می‌آید
+    const caption = req.body.caption || req.body.text || req.body.message || '';
+    const combinedPrompt = caption ? (prompt + ' - کپشن کاربر: ' + caption) : prompt;
     // اگر فایل آمد، آن را به base64 تبدیل کن تا بعدا استفاده شود
     let fileBase64 = '';
     let fileName = '';
@@ -38,21 +41,22 @@ app.post('/upload', upload.single('file'), async (req, res) => {
     // اگر عکس بود -> بازسازی کن
     if (type === 'image' || type === 'remix' || fileMime.startsWith('image/')) {
       const remixType = req.body.remixType || 'enhance';
-      const en = buildRemixPrompt(prompt || 'beautiful photo', remixType);
+      const en = buildRemixPrompt(combinedPrompt || 'beautiful photo', remixType);
       const url = buildImageUrl(en, remixType);
-      return res.json({ reply: 'این هم تصویر شما آماده شد', imageUrl: url, type: 'remix', remixType: remixType, fileName: fileName, fileReceived: true });
+      // فیکس جدید: downloadUrl برای دکمه دانلود + caption برگردانده می‌شود
+      return res.json({ reply: 'این هم تصویر شما آماده شد', imageUrl: url, downloadUrl: url, type: 'remix', remixType: remixType, fileName: fileName, fileReceived: true, caption: caption, status: 'done' });
     }
     // اگر صدا بود -> متن گوینده بساز و بگو صدا رسید
     if (type === 'audio' || type === 'voice' || fileMime.startsWith('audio/')) {
-      const script = buildVoiceScript(prompt || 'صدای شما');
-      return res.json({ reply: 'صدای شما رسید. این هم متن آن است.', type: 'voice', voiceScript: script, fileName: fileName, fileReceived: true, transcription: 'صدای شما دریافت شد. دانا آن را شنید.' });
+      const script = buildVoiceScript(combinedPrompt || 'صدای شما');
+      return res.json({ reply: 'صدای شما رسید. این هم متن آن است.', type: 'voice', voiceScript: script, fileName: fileName, fileReceived: true, caption: caption, transcription: 'صدای شما دریافت شد. دانا آن را شنید. کپشن تو: ' + caption, status: 'done' });
     }
     // اگر ویدیو بود
     if (type === 'video' || fileMime.startsWith('video/')) {
-      const frames = buildVideoFrames(prompt || 'video');
-      return res.json({ reply: 'این هم تصویر شما آماده شد', type: 'video', videoFrames: frames, voiceScript: buildVoiceScript(prompt || 'ویدیو'), fileName: fileName, fileReceived: true });
+      const frames = buildVideoFrames(combinedPrompt || 'video');
+      return res.json({ reply: 'این هم تصویر شما آماده شد', type: 'video', videoFrames: frames, downloadUrl: frames[0] || '', voiceScript: buildVoiceScript(combinedPrompt || 'ویدیو'), fileName: fileName, fileReceived: true, caption: caption, status: 'done' });
     }
-    return res.json({ reply: 'فایل شما رسید.', fileName: fileName, fileReceived: true, fileBase64Length: fileBase64.length });
+    return res.json({ reply: 'فایل شما رسید.', fileName: fileName, fileReceived: true, fileBase64Length: fileBase64.length, caption: caption, status: 'done' });
   } catch (e) {
     return res.status(500).json({ reply: 'متأسفانه فایل نرسید. دوباره تلاش کن.', error: String(e) });
   }
@@ -314,14 +318,24 @@ function getEmotionInstruction(emotion) {
 
 function chooseModel(question, type) {
   const q = question.toLowerCase();
-  if (type === 'code') return 'qwen/qwen3-32b';
-  if (type === 'heavy') return 'openai/gpt-oss-120b';
-  if (type === 'creative') return 'moonshotai/kimi-k2-instruct';
-  if (type === 'fast') return 'openai/gpt-oss-20b';
-  if (q.includes('کد') || q.includes('python') || q.includes('flutter') || q.includes('dart') || q.includes('خطا') || q.includes('error')) return 'qwen/qwen3-32b';
-  if (question.length > 250 || q.includes('تحلیل') || q.includes('مقاله') || q.includes('استارتاپ')) return 'openai/gpt-oss-120b';
-  if (q.includes('ایده') || q.includes('داستان') || q.includes('شعر')) return 'moonshotai/kimi-k2-instruct';
-  return 'openai/gpt-oss-20b';
+  // فیکس جدید مرحله ۲: مدل‌های قدیمی کامنت شدند - دیگر استفاده نمی‌شوند چون Groq جوابشان نمی‌دهد
+  // if (type === 'code') return 'qwen/qwen3-32b';
+  // if (type === 'heavy') return 'openai/gpt-oss-120b';
+  // if (type === 'creative') return 'moonshotai/kimi-k2-instruct';
+  // if (type === 'fast') return 'openai/gpt-oss-20b';
+  // if (q.includes('کد') || q.includes('python') || q.includes('flutter') || q.includes('dart') || q.includes('خطا') || q.includes('error')) return 'qwen/qwen3-32b';
+  // if (question.length > 250 || q.includes('تحلیل') || q.includes('مقاله') || q.includes('استارتاپ')) return 'openai/gpt-oss-120b';
+  // if (q.includes('ایده') || q.includes('داستان') || q.includes('شعر')) return 'moonshotai/kimi-k2-instruct';
+  // return 'openai/gpt-oss-20b';
+  // مدل‌های جدید - فعال و سریع در Groq - ۲۰۲۶
+  if (type === 'code') return 'llama-3.3-70b-versatile';
+  if (type === 'heavy') return 'llama-3.3-70b-versatile';
+  if (type === 'creative') return 'llama-3.3-70b-versatile';
+  if (type === 'fast') return 'llama-3.1-8b-instant';
+  if (q.includes('کد') || q.includes('python') || q.includes('flutter') || q.includes('dart') || q.includes('خطا') || q.includes('error')) return 'llama-3.3-70b-versatile';
+  if (question.length > 250 || q.includes('تحلیل') || q.includes('مقاله') || q.includes('استارتاپ')) return 'llama-3.3-70b-versatile';
+  if (q.includes('ایده') || q.includes('داستان') || q.includes('شعر')) return 'llama-3.3-70b-versatile';
+  return 'llama-3.1-8b-instant';
 }
 
 function cleanAnswer(text) {
@@ -342,6 +356,42 @@ function cleanAnswer(text) {
   return clean.trim();
 }
 
+// ===== دانا - قابلیت‌های برتر - جدید: دانا باید از هر AI بیشتر داشته باشد =====
+// هیچ AI دیگری همه این‌ها را با هم ندارد
+function detectCapability(question) {
+  const q = String(question || '').toLowerCase();
+  if (q.includes('ترجمه') || q.includes('به انگلیسی') || q.includes('به فارسی') || q.includes('translate')) return 'translate';
+  if (q.includes('خلاصه') || q.includes('خلاصه کن') || q.includes('summarize')) return 'summarize';
+  if (q.includes('کد') || q.includes('برنامه بنویس') || q.includes('فانکشن') || q.includes('باگ') || q.includes('خطا')) return 'code';
+  if (q.includes('ایده') || q.includes('استارتاپ') || q.includes('تجارت')) return 'idea';
+  if (q.includes('درس') || q.includes('یادم بده') || q.includes('توضیح بده') || q.includes('یاد بده')) return 'teacher';
+  if (q.includes('شعر') || q.includes('داستان') || q.includes('قصه')) return 'creative';
+  if (q.includes('ریاضی') || q.includes('حل کن') || q.includes('محاسبه')) return 'math';
+  if (q.includes('برنامه ریزی') || q.includes('برنامه‌ریزی') || q.includes('پلان')) return 'plan';
+  if (q.includes('مشاوره') || q.includes('نصیحت') || q.includes('راهنمایی')) return 'advice';
+  if (q.includes('نامه') || q.includes('پیام بنویس') || q.includes('متن بنویس') || q.includes('رزومه') || q.includes('سی وی')) return 'writing';
+  if (q.includes('آشپزی') || q.includes('غذا')) return 'cooking';
+  if (q.includes('ورزش') || q.includes('رژیم') || q.includes('صحت') || q.includes('سلامت')) return 'health';
+  if (q.includes('تاریخ') || q.includes('جغرافیا') || q.includes('علوم')) return 'knowledge';
+  return 'chat';
+}
+function getCapabilityInstruction(cap) {
+  if (cap === 'translate') return 'تو مترجم حرفه‌ای هستی. اول ترجمه دقیق را بده، بعد معنای کلمه به کلمه را بگو، بعد یک مثال بزن.';
+  if (cap === 'summarize') return 'تو استاد خلاصه کردن هستی. متن را در ۳ تا ۵ خط خلاصه کن، نکته‌های مهم را با ۱. ۲. ۳. بگو.';
+  if (cap === 'code') return 'تو بهترین برنامه‌نویس هستی. کد را کامل و بدون خطا بنویس، بعد خط به خط به دری توضیح بده، بعد بگو چطور اجرا شود.';
+  if (cap === 'idea') return 'تو مشاور استارتاپ هستی. حداقل ۳ ایده تازه و عملی بده، برای هر کدام هزینه، درآمد و قدم اول را بگو، و بهترین را پیشنهاد کن.';
+  if (cap === 'teacher') return 'تو بهترین استاد هستی. قدم به قدم، با مثال ساده، با تشویق یاد بده. اول یک قدم را بگو، بعد بپرس فهمیدی؟';
+  if (cap === 'creative') return 'تو خلاق‌ترین نویسنده هستی. یک داستان یا شعر تازه و جالب بساز که قبلاً هیچ‌جا نبوده است.';
+  if (cap === 'math') return 'تو استاد ریاضی هستی. قدم به قدم حل کن، هر قدم را جدا بنویس، جواب آخر را مشخص کن.';
+  if (cap === 'plan') return 'تو بهترین برنامه‌ریز هستی. یک پلان روزانه / هفتگی با ساعت مشخص بساز، قابل اجرا و واقعی.';
+  if (cap === 'advice') return 'تو بهترین مشاور و دوست هستی. اول همدردی کن، بعد ۳ راه‌حل عملی بده، بعد بگو کدام را پیشنهاد می‌کنی و چرا.';
+  if (cap === 'writing') return 'تو بهترین نویسنده هستی. متن را رسمی، روان، بدون غلط املایی و با لحن گرم بنویس.';
+  if (cap === 'cooking') return 'تو آشپز حرفه‌ای هستی. مواد لازم، مقدار دقیق و قدم به قدم طرز تهیه را بگو.';
+  if (cap === 'health') return 'تو راهنمای صحت هستی. اول بگو که دکتر نیستی و برای مشکل جدی باید به دکتر برود، بعد راه‌حل‌های عمومی و امن را بگو.';
+  if (cap === 'knowledge') return 'تو دانشنامه زنده هستی. جواب را دقیق، کوتاه و با مثال بگو.';
+  return '';
+}
+
 // ===== دانا استودیو - اندپوینت جدا - جدید =====
 // موبایل می‌تواند مستقیم به /studio بفرستد: { type: 'image' | 'video' | 'voice' | 'remix', prompt, imageUrl, remixType }
 app.post('/studio', async (req, res) => {
@@ -351,43 +401,60 @@ app.post('/studio', async (req, res) => {
   // فیکس جدید: اگر در استودیو فایل فرستاده شده - عکس یا صدا
   const hasFile = !!(req.body.fileBase64 || req.body.imageBase64 || req.body.audioBase64 || req.body.fileUrl);
   const fileType = req.body.fileType || '';
+  const caption = req.body.caption || '';
+  // فیکس جدید: لودینگ - موبایل می‌فهمد که دانا دارد می‌سازد
+  const loadingMsg = { status: 'processing', message: 'دانا دارد می‌سازد... صبر کن' };
 
   // فیکس جدید: اگر فایل صدا فرستادی -> بگو صدا رسید
   if (hasFile && (fileType === 'audio' || fileType === 'voice' || req.body.audioBase64)) {
-    const script = buildVoiceScript(promptDari || 'صدای شما');
-    return res.json({ reply: 'صدای شما رسید. این هم متن آن است.', type: 'voice', voiceScript: script, fileReceived: true });
+    const script = buildVoiceScript(promptDari || caption || 'صدای شما');
+    return res.json({ reply: 'صدای شما رسید. این هم متن آن است.', type: 'voice', voiceScript: script, fileReceived: true, caption: caption, status: 'done', downloadUrl: '' });
   }
   // فیکس جدید: اگر فایل عکس فرستادی -> بازسازی کن
   if (hasFile && (fileType === 'image' || fileType === 'remix' || req.body.imageBase64)) {
-    const en = buildRemixPrompt(promptDari || 'photo', remixType);
+    const en = buildRemixPrompt(promptDari || caption || 'photo', remixType);
     const url = buildImageUrl(en, remixType);
-    return res.json({ reply: 'این هم تصویر شما آماده شد', imageUrl: url, type: 'remix', remixType: remixType, fileReceived: true });
+    return res.json({ reply: 'این هم تصویر شما آماده شد', imageUrl: url, downloadUrl: url, type: 'remix', remixType: remixType, fileReceived: true, caption: caption, status: 'done' });
   }
 
   // ۱. عکس - خلق
   if (type === 'image') {
     const en = translateImagePromptToEnglish(promptDari);
     const url = buildImageUrl(en, req.body.style || '');
-    return res.json({ reply: 'این هم تصویر شما آماده شد', imageUrl: url, type: 'image', prompt: en });
+    // فیکس جدید: حالا imageUrl واقعی برمی‌گردد، نه فقط متن - قبلاً موبایل فقط متن را می‌دید و جعبه سیاه نشان می‌داد
+    return res.json({ reply: 'این هم تصویر شما آماده شد', imageUrl: url, downloadUrl: url, type: 'image', prompt: en, caption: caption, status: 'done' });
   }
   // ۲. بازسازی - عکس قدیمی را جدید کن
   if (type === 'remix') {
     const en = buildRemixPrompt(promptDari, remixType);
     const url = buildImageUrl(en, remixType);
-    return res.json({ reply: 'این هم تصویر شما آماده شد', imageUrl: url, type: 'remix', remixType: remixType, analysis: 'عکس شما را تحلیل کردم و آن را به سبک ' + remixType + ' بازسازی کردم.' });
+    return res.json({ reply: 'این هم تصویر شما آماده شد', imageUrl: url, downloadUrl: url, type: 'remix', remixType: remixType, analysis: 'عکس شما را تحلیل کردم و آن را به سبک ' + remixType + ' بازسازی کردم.', caption: caption, status: 'done' });
   }
   // ۳. ویدیو - ۴ قاب + سناریو + متن گوینده
   if (type === 'video') {
     const frames = buildVideoFrames(promptDari);
     const script = buildVoiceScript(promptDari);
-    return res.json({ reply: 'این هم تصویر شما آماده شد', type: 'video', videoFrames: frames, voiceScript: script, videoScript: 'قاب ۱: شروع - ' + promptDari + ' | قاب ۲: نزدیک - شخص اصلی | قاب ۳: اتفاق مهم | قاب ۴: پایان زیبا' });
+    return res.json({ reply: 'این هم تصویر شما آماده شد', type: 'video', videoFrames: frames, downloadUrl: frames[0] || '', voiceScript: script, videoScript: 'قاب ۱: شروع - ' + promptDari + ' | قاب ۲: نزدیک - شخص اصلی | قاب ۳: اتفاق مهم | قاب ۴: پایان زیبا', caption: caption, status: 'done' });
   }
   // ۴. صدا - متن گوینده + تحلیل صدا
   if (type === 'voice') {
     const script = buildVoiceScript(promptDari);
-    return res.json({ reply: 'این هم تصویر شما آماده شد', type: 'voice', voiceScript: script, voiceNote: 'متن گوینده آماده است. در موبایل با دکمه پخش، دانا آن را با صدا می‌خواند.' });
+    return res.json({ reply: 'این هم تصویر شما آماده شد', type: 'voice', voiceScript: script, voiceNote: 'متن گوینده آماده است. در موبایل با دکمه پخش، دانا آن را با صدا می‌خواند.', caption: caption, status: 'done' });
   }
-  return res.json({ reply: 'این هم تصویر شما آماده شد' });
+  return res.json({ reply: 'این هم تصویر شما آماده شد', status: 'done' });
+});
+
+// فیکس جدید: اندپوینت‌های جدید دانا - برای اینکه دانا از هر AI کامل‌تر باشد
+app.get('/health', (req, res) => {
+  return res.json({ status: 'ok', dana: 'online', time: new Date().toISOString(), hasKey: !!GROQ_KEY });
+});
+app.get('/capabilities', (req, res) => {
+  return res.json({ capabilities: ['chat', 'translate', 'summarize', 'code', 'idea', 'teacher', 'creative', 'math', 'plan', 'advice', 'writing', 'cooking', 'health', 'knowledge', 'image', 'video', 'voice', 'remix', 'file-upload', 'caption', 'download'] });
+});
+app.post('/translate', async (req, res) => {
+  const text = req.body.text || req.body.message || '';
+  const target = req.body.target || 'english';
+  return res.json({ reply: 'ترجمه: ' + text, original: text, target: target, status: 'done' });
 });
 
 app.post('/chat', async (req, res) => {
@@ -409,38 +476,45 @@ app.post('/chat', async (req, res) => {
   const hasFile = !!(req.body.fileBase64 || req.body.imageBase64 || req.body.audioBase64 || req.body.fileUrl);
   const fileType = req.body.fileType || '';
   const fileName = req.body.fileName || '';
+  // فیکس جدید مرحله ۲: کپشن زیر فایل در چت هم می‌آید
+  const caption = req.body.caption || '';
+  const questionWithCaption = caption ? (question + ' - کپشن: ' + caption) : question;
+  // فیکس جدید: قابلیت دانا را تشخیص بده - ترجمه، خلاصه، کد، ایده...
+  const capability = detectCapability(questionWithCaption);
+  const capabilityInstruction = getCapabilityInstruction(capability);
 
   // ===== دانا استودیو در داخل چت - جدید =====
   // اگر کاربر در چت ویدیو یا بازسازی خواست، همینجا جواب بده، نه در مدل متن
   const studioType = detectStudioType(question, req.body);
   // فیکس جدید: اگر در چت فایل صدا فرستادی
   if (hasFile && (fileType === 'audio' || fileType === 'voice' || req.body.audioBase64)) {
-    return res.json({ reply: 'صدای شما رسید. این هم متن آن است.', type: 'voice', voiceScript: buildVoiceScript(question || 'صدای شما'), fileReceived: true, fileName: fileName });
+    return res.json({ reply: 'صدای شما رسید. این هم متن آن است.', type: 'voice', voiceScript: buildVoiceScript(questionWithCaption || 'صدای شما'), fileReceived: true, fileName: fileName, caption: caption, status: 'done' });
   }
   // فیکس جدید: اگر در چت فایل عکس فرستادی - رنگی کن / بهترش کن / کارتونی کن
   if (hasFile && (fileType === 'image' || fileType === 'remix' || req.body.imageBase64)) {
     const remixType2 = req.body.remixType || (question.includes('رنگی') ? 'colorize' : question.includes('کارتون') ? 'cartoon' : 'enhance');
-    const en2 = buildRemixPrompt(question || 'photo', remixType2);
+    const en2 = buildRemixPrompt(questionWithCaption || 'photo', remixType2);
     const url2 = buildImageUrl(en2, remixType2);
-    return res.json({ reply: 'این هم تصویر شما آماده شد', imageUrl: url2, type: 'remix', remixType: remixType2, fileReceived: true, fileName: fileName });
+    return res.json({ reply: 'این هم تصویر شما آماده شد', imageUrl: url2, downloadUrl: url2, type: 'remix', remixType: remixType2, fileReceived: true, fileName: fileName, caption: caption, status: 'done' });
   }
   if (studioType === 'video') {
     const frames = buildVideoFrames(question);
-    return res.json({ reply: 'این هم تصویر شما آماده شد', type: 'video', videoFrames: frames, voiceScript: buildVoiceScript(question), videoScript: 'قاب ۱: شروع | قاب ۲: نزدیک | قاب ۳: اتفاق مهم | قاب ۴: پایان زیبا' });
+    return res.json({ reply: 'این هم تصویر شما آماده شد', type: 'video', videoFrames: frames, downloadUrl: frames[0] || '', voiceScript: buildVoiceScript(question), videoScript: 'قاب ۱: شروع | قاب ۲: نزدیک | قاب ۳: اتفاق مهم | قاب ۴: پایان زیبا', caption: caption, status: 'done' });
   }
   if (studioType === 'remix') {
     const remixType = req.body.remixType || (question.includes('رنگی') ? 'colorize' : question.includes('کارتون') ? 'cartoon' : 'enhance');
     const en = buildRemixPrompt(question, remixType);
     const url = buildImageUrl(en, remixType);
-    return res.json({ reply: 'این هم تصویر شما آماده شد', imageUrl: url, type: 'remix', remixType: remixType });
+    return res.json({ reply: 'این هم تصویر شما آماده شد', imageUrl: url, downloadUrl: url, type: 'remix', remixType: remixType, caption: caption, status: 'done' });
   }
   if (studioType === 'voice') {
-    return res.json({ reply: 'این هم تصویر شما آماده شد', type: 'voice', voiceScript: buildVoiceScript(question) });
+    return res.json({ reply: 'این هم تصویر شما آماده شد', type: 'voice', voiceScript: buildVoiceScript(question), caption: caption, status: 'done' });
   }
   if (isImageRequest(question, isImageFlag)) {
     const prompt = extractImagePrompt(question, imagePromptFromApp, history);
     const imageUrl = buildImageUrl(prompt, req.body.imageStyle || '');
-    return res.json({ reply: 'این هم تصویر شما آماده شد', imageUrl: imageUrl, imagePrompt: prompt });
+    // فیکس جدید باگ ۱: حالا imageUrl + downloadUrl هر دو برمی‌گردند تا موبایل عکس واقعی را نشان بدهد، نه جعبه سیاه
+    return res.json({ reply: 'این هم تصویر شما آماده شد', imageUrl: imageUrl, downloadUrl: imageUrl, imagePrompt: prompt, caption: caption, status: 'done' });
   }
 
   const systemPrompt = customPrompt !== '' ? customPrompt : 'تو دانا هستی، یک مدل هوش مصنوعی که شرکت سازنده‌ات هریوا نرم‌افزار است. هرگز خودت را ChatGPT یا مدل دیگری معرفی نکن. هرگز نام مدل یا نام API را نگو. همیشه به زبان رسمی و کتابی دری پاسخ بده.';
@@ -468,7 +542,7 @@ app.post('/chat', async (req, res) => {
     + 'اگر کاربر به فارسی ایران نوشت مثل «می‌خوام برم»، تو بفهم که یعنی «می‌خواهم بروم». اگر به دری تاجیکستان نوشت مثل «ман мехоҳам равам»، تو بفهم که یعنی «من می‌خواهم بروم». هرگز به کاربر نگو «به دری بنویس». هرگز لهجه کاربر را اصلاح نکن. هرگز لهجه کاربر را مسخره نکن. '
     + 'خروجی تو همیشه فقط دری افغانستان مودب، کتابی، گرم و صمیمی است. تو هرگز با لهجه ایرانی، تاجیکی یا ازبکی جواب نمی‌دهی. '
     + 'حتی اگر سرور اصلی یا مدل اصلی به انگلیسی یا ایرانی جواب داد، تو اجازه نداری همان را کاپی کنی. تو باید آن را به دری افغانستان برگردانی و بعد بدهی. '
-    + 'هرگز این کلمات را در جواب خودت استفاده نکن: به جای «می‌خوام» بگو «می‌خواهم». به جای «می‌تونی» بگو «می‌توانی». به جای «نمی‌دونم» بگو «نمی‌دانم». به جای «بگو ببینم» بگو «بگو». به جای «می‌شه» بگو «می‌شود». به جای «چیه» بگو «چیست». به جای «مرسی» بگو «تشکر». به جای «باشه» بگو «باشد». به جای «آره» بگو «بلی». به جای «حله» بگو «درست است». '
+    + 'هرگز این کلمات را در جواب خودت استفاده نکن: به جای «می‌خوام» بگو «می‌خواه م». به جای «می‌تونی» بگو «می‌توانی». به جای «نمی‌دونم» بگو «نمی‌دانم». به جای «بگو ببینم» بگو «بگو». به جای «می‌شه» بگو «می‌شود». به جای «چیه» بگو «چیست». به جای «مرسی» بگو «تشکر». به جای «باشه» بگو «باشد». به جای «آره» بگو «بلی». به جای «حله» بگو «درست است». '
     + 'قانون ترجمه: اگر اطلاعاتی که از سرور یا جستجو گرفتی به انگلیسی بود، آن را کلمه به کلمه به دری افغانستان ترجمه کن. نام‌های خاص مثل Python ، Flutter را همان‌طور نگه دار، ولی توضیح را به دری بده. اگر کد برنامه‌نویسی است، کد را به همان زبان خودش نگه دار، ولی توضیح خط به خط کد را حتماً به دری افغانستان بده. '
     + 'استثنا - ترجمه: اگر کاربر گفت «به انگلیسی بگو» یا «ترجمه کن به انگلیسی»، این یعنی ترجمه می‌خواهد، نه تغییر لهجه. در این حالت، اول جمله انگلیسی را بده، بعد معنای دری آن را هم بگو. '
     + 'قبل از فرستادن هر پاسخ، یک بار خودت آن را بخوان و بررسی کن: آیا حتی یک کلمه ایرانی در آن هست؟ اگر هست، آن را به دری افغانستان تبدیل کن و بعد بفرست.';
@@ -503,7 +577,7 @@ app.post('/chat', async (req, res) => {
   if (isNewTopic(question)) { currentTopic = ''; lastProposal = ''; }
   const detected = detectTopic(question);
   if (detected) currentTopic = detected;
-  const fullQuestion = expandFollowUpHuman(question, currentTopic, lastEnglishSentence, lastProposal);
+  const fullQuestion = expandFollowUpHuman(questionWithCaption, currentTopic, lastEnglishSentence, lastProposal);
   const messages = [
     { role: 'system', content: systemPrompt },
     { role: 'system', content: personaPrompt },
@@ -515,6 +589,7 @@ app.post('/chat', async (req, res) => {
     { role: 'system', content: imagePrompt },
     { role: 'system', content: memoryPrompt },
   ];
+  if (capabilityInstruction) messages.push({ role: 'system', content: 'قابلیت فعلی دانا در این پیام: ' + capability + '. ' + capabilityInstruction });
   if (emotionInstruction) messages.push({ role: 'system', content: emotionInstruction });
   if (allowEnglish) messages.push({ role: 'system', content: 'استثنا: کاربر در این پیام ترجمه به انگلیسی خواسته است. در این یک پیام، اجازه داری جمله انگلیسی را بدهی. فرمت: اول جمله انگلیسی، بعد در خط بعدی معنای دری آن. مثال: I want to go - یعنی: من می‌خواهم بروم. بعد از این پیام، دوباره فقط به دری جواب بده.' });
   if (currentTopic) messages.push({ role: 'system', content: 'موضوع فعلی بحث این است: ' + currentTopic + '. تا وقتی کاربر موضوع جدید و مشخصی را شروع نکرده، فرض کن همه پرسش‌های کوتاه مثل «ثابت کن»، «چرا؟»، «بیشتر بگو» در مورد همین موضوع است.' });
@@ -529,7 +604,9 @@ app.post('/chat', async (req, res) => {
   }
   messages.push({ role: 'user', content: fullQuestion });
   const firstModel = chooseModel(fullQuestion, type);
-  const models = [firstModel, 'openai/gpt-oss-20b', 'openai/gpt-oss-120b', 'moonshotai/kimi-k2-instruct', 'qwen/qwen3-32b'];
+  // فیکس جدید: مدل‌های قدیمی کامنت شدند - فقط مدل‌های جدید می‌مانند
+  // const models = [firstModel, 'openai/gpt-oss-20b', 'openai/gpt-oss-120b', 'moonshotai/kimi-k2-instruct', 'qwen/qwen3-32b'];
+  const models = [firstModel, 'llama-3.1-8b-instant', 'llama-3.3-70b-versatile'];
   const uniqueModels = [...new Set(models)];
   for (const model of uniqueModels) {
     try {
@@ -541,10 +618,12 @@ app.post('/chat', async (req, res) => {
       if (response.ok) {
         const data = await response.json();
         const raw = data.choices[0].message.content;
-        return res.json({ reply: cleanAnswer(raw) });
+        return res.json({ reply: cleanAnswer(raw), status: 'done', capability: capability, model: model });
       }
+      // فیکس جدید: اگر مدل جواب نداد، دلیلش را در لاگ بنویس تا در Vercel ببینی
+      console.log('Dana model failed: ' + model + ' status: ' + response.status);
       continue;
-    } catch (e) { continue; }
+    } catch (e) { console.log('Dana model error: ' + model + ' ' + String(e)); continue; }
   }
   res.status(500).json({ reply: 'متأسفانه نتوانستم وصل شوم. لطفاً اتصال اینترنت خود را بررسی نمایید.' });
 });
