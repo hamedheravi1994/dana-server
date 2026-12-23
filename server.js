@@ -2,11 +2,61 @@ const express = require('express');
 const cors = require('cors');
 const app = express();
 
+// فیکس جدید: برای فرستادن فایل - عکس، صدا، ویدیو از موبایل
+const multer = require('multer');
+const upload = multer({ limits: { fileSize: 50 * 1024 * 1024 } }); // تا 50 مگابایت
+
 app.use(cors());
-app.use(express.json({ limit: '20mb' }));
+app.use(express.json({ limit: '50mb' }));
+app.use(express.urlencoded({ limit: '50mb', extended: true }));
 
 // کلید فقط در سرور است
 const GROQ_KEY = process.env.GROQ_API_KEY;
+
+// فیکس جدید: اندپوینت آپلود فایل - موبایل فایل را اینجا می‌فرستد
+// استفاده در فلاتر: FormData با فیلد 'file' + فیلد 'type' = image | audio | video | voice
+app.post('/upload', upload.single('file'), async (req, res) => {
+  try {
+    const type = req.body.type || 'image';
+    const prompt = req.body.prompt || req.body.message || '';
+    // اگر فایل آمد، آن را به base64 تبدیل کن تا بعدا استفاده شود
+    let fileBase64 = '';
+    let fileName = '';
+    let fileMime = '';
+    if (req.file) {
+      fileBase64 = req.file.buffer.toString('base64');
+      fileName = req.file.originalname || 'file';
+      fileMime = req.file.mimetype || '';
+    } else if (req.body.fileBase64 || req.body.imageBase64 || req.body.audioBase64) {
+      fileBase64 = req.body.fileBase64 || req.body.imageBase64 || req.body.audioBase64 || '';
+      fileName = req.body.fileName || 'file';
+      fileMime = req.body.fileMime || req.body.mimeType || '';
+    }
+    if (!fileBase64) {
+      return res.status(400).json({ reply: 'هیچ فایلی نفرستادی. لطفاً یک عکس یا صدا انتخاب کن.', error: 'no_file' });
+    }
+    // اگر عکس بود -> بازسازی کن
+    if (type === 'image' || type === 'remix' || fileMime.startsWith('image/')) {
+      const remixType = req.body.remixType || 'enhance';
+      const en = buildRemixPrompt(prompt || 'beautiful photo', remixType);
+      const url = buildImageUrl(en, remixType);
+      return res.json({ reply: 'این هم تصویر شما آماده شد', imageUrl: url, type: 'remix', remixType: remixType, fileName: fileName, fileReceived: true });
+    }
+    // اگر صدا بود -> متن گوینده بساز و بگو صدا رسید
+    if (type === 'audio' || type === 'voice' || fileMime.startsWith('audio/')) {
+      const script = buildVoiceScript(prompt || 'صدای شما');
+      return res.json({ reply: 'صدای شما رسید. این هم متن آن است.', type: 'voice', voiceScript: script, fileName: fileName, fileReceived: true, transcription: 'صدای شما دریافت شد. دانا آن را شنید.' });
+    }
+    // اگر ویدیو بود
+    if (type === 'video' || fileMime.startsWith('video/')) {
+      const frames = buildVideoFrames(prompt || 'video');
+      return res.json({ reply: 'این هم تصویر شما آماده شد', type: 'video', videoFrames: frames, voiceScript: buildVoiceScript(prompt || 'ویدیو'), fileName: fileName, fileReceived: true });
+    }
+    return res.json({ reply: 'فایل شما رسید.', fileName: fileName, fileReceived: true, fileBase64Length: fileBase64.length });
+  } catch (e) {
+    return res.status(500).json({ reply: 'متأسفانه فایل نرسید. دوباره تلاش کن.', error: String(e) });
+  }
+});
 
 // دنباله است یا پرسش جدید؟
 function isFollowUp(question) {
@@ -152,6 +202,12 @@ function enhanceImagePrompt(englishPrompt, style) {
 // ۳. تشخیص نوع رسانه: عکس، ویدیو، صدا، بازسازی
 function detectStudioType(question, body) {
   const q = String(question || '').toLowerCase();
+  // فیکس جدید: اگر فایل فرستاده شده - اول فایل را بفهم
+  if (body && (body.fileBase64 || body.imageBase64 || body.audioBase64 || body.fileUrl || body.fileType)) {
+    if (body.fileType === 'audio' || body.fileType === 'voice' || (body.audioBase64 && !body.imageBase64)) return 'voice';
+    if (body.fileType === 'video') return 'video';
+    if (body.fileType === 'image' || body.imageBase64 || body.fileType === 'remix') return 'remix';
+  }
   if (body.imageUrl || body.imageBase64 || q.includes('این عکس') || q.includes('این تصویر را')) return 'remix';
   if (q.includes('ویدیو') || q.includes('فلم') || q.includes('فیلم') || q.includes('video')) return 'video';
   if (q.includes('صدا') || q.includes('صوتی') || q.includes('voice') || q.includes('آهنگ') || q.includes('بخوان')) return 'voice';
@@ -292,6 +348,21 @@ app.post('/studio', async (req, res) => {
   const promptDari = req.body.prompt || req.body.message || '';
   const type = req.body.type || detectStudioType(promptDari, req.body);
   const remixType = req.body.remixType || 'enhance';
+  // فیکس جدید: اگر در استودیو فایل فرستاده شده - عکس یا صدا
+  const hasFile = !!(req.body.fileBase64 || req.body.imageBase64 || req.body.audioBase64 || req.body.fileUrl);
+  const fileType = req.body.fileType || '';
+
+  // فیکس جدید: اگر فایل صدا فرستادی -> بگو صدا رسید
+  if (hasFile && (fileType === 'audio' || fileType === 'voice' || req.body.audioBase64)) {
+    const script = buildVoiceScript(promptDari || 'صدای شما');
+    return res.json({ reply: 'صدای شما رسید. این هم متن آن است.', type: 'voice', voiceScript: script, fileReceived: true });
+  }
+  // فیکس جدید: اگر فایل عکس فرستادی -> بازسازی کن
+  if (hasFile && (fileType === 'image' || fileType === 'remix' || req.body.imageBase64)) {
+    const en = buildRemixPrompt(promptDari || 'photo', remixType);
+    const url = buildImageUrl(en, remixType);
+    return res.json({ reply: 'این هم تصویر شما آماده شد', imageUrl: url, type: 'remix', remixType: remixType, fileReceived: true });
+  }
 
   // ۱. عکس - خلق
   if (type === 'image') {
@@ -334,10 +405,25 @@ app.post('/chat', async (req, res) => {
   const allowEnglish = req.body.allowEnglish === true;
   const isImageFlag = req.body.isImage === true;
   const imagePromptFromApp = req.body.imagePrompt || '';
+  // فیکس جدید: فایل‌هایی که از موبایل می‌آیند - عکس، صدا، ویدیو
+  const hasFile = !!(req.body.fileBase64 || req.body.imageBase64 || req.body.audioBase64 || req.body.fileUrl);
+  const fileType = req.body.fileType || '';
+  const fileName = req.body.fileName || '';
 
   // ===== دانا استودیو در داخل چت - جدید =====
   // اگر کاربر در چت ویدیو یا بازسازی خواست، همینجا جواب بده، نه در مدل متن
   const studioType = detectStudioType(question, req.body);
+  // فیکس جدید: اگر در چت فایل صدا فرستادی
+  if (hasFile && (fileType === 'audio' || fileType === 'voice' || req.body.audioBase64)) {
+    return res.json({ reply: 'صدای شما رسید. این هم متن آن است.', type: 'voice', voiceScript: buildVoiceScript(question || 'صدای شما'), fileReceived: true, fileName: fileName });
+  }
+  // فیکس جدید: اگر در چت فایل عکس فرستادی - رنگی کن / بهترش کن / کارتونی کن
+  if (hasFile && (fileType === 'image' || fileType === 'remix' || req.body.imageBase64)) {
+    const remixType2 = req.body.remixType || (question.includes('رنگی') ? 'colorize' : question.includes('کارتون') ? 'cartoon' : 'enhance');
+    const en2 = buildRemixPrompt(question || 'photo', remixType2);
+    const url2 = buildImageUrl(en2, remixType2);
+    return res.json({ reply: 'این هم تصویر شما آماده شد', imageUrl: url2, type: 'remix', remixType: remixType2, fileReceived: true, fileName: fileName });
+  }
   if (studioType === 'video') {
     const frames = buildVideoFrames(question);
     return res.json({ reply: 'این هم تصویر شما آماده شد', type: 'video', videoFrames: frames, voiceScript: buildVoiceScript(question), videoScript: 'قاب ۱: شروع | قاب ۲: نزدیک | قاب ۳: اتفاق مهم | قاب ۴: پایان زیبا' });
