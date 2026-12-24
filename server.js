@@ -36,6 +36,24 @@ async function askGroqVision(fileBase64, caption) {
   return cleanAnswer(data.choices[0].message.content);
 }
 
+// گوش دانا - صدا به متن
+async function transcribeVoice(fileBase64, fileName) {
+  try {
+    const buf = Buffer.from(fileBase64, 'base64');
+    const form = new FormData();
+    form.append('file', new Blob([buf], { type: 'audio/m4a' }), fileName || 'voice.m4a');
+    form.append('model', 'whisper-large-v3');
+    form.append('response_format', 'text');
+    const res = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${GROQ_KEY}` },
+      body: form
+    });
+    if (!res.ok) return '';
+    return (await res.text()).trim();
+  } catch (_) { return ''; }
+}
+
 // آپلود فایل
 app.post('/upload', upload.single('file'), async (req, res) => {
   try {
@@ -67,8 +85,10 @@ app.post('/upload', upload.single('file'), async (req, res) => {
       const url = buildImageUrl(en, remixType);
       return res.json({ reply: 'این هم تصویر شما آماده شد', imageUrl: url, downloadUrl: url, type: 'remix', remixType: remixType, fileName: fileName, fileReceived: true, caption: caption, status: 'done' });
     }
-    // صدا
+    // صدا - اول بشنو
     if (type === 'audio' || type === 'voice' || fileMime.startsWith('audio/')) {
+      const heard = await transcribeVoice(fileBase64, fileName);
+      if (heard) return res.json({ reply: heard, type: 'voice', transcription: heard, fileName: fileName, fileReceived: true, caption: caption, status: 'done' });
       const script = buildVoiceScript(combinedPrompt || 'صدای شما');
       return res.json({ reply: 'صدای شما رسید. این هم متن آن است.', type: 'voice', voiceScript: script, fileName: fileName, fileReceived: true, caption: caption, transcription: 'صدای شما دریافت شد. دانا آن را شنید. کپشن تو: ' + caption, status: 'done' });
     }
@@ -406,7 +426,10 @@ app.post('/studio', async (req, res) => {
   const caption = req.body.caption || '';
   const loadingMsg = { status: 'processing', message: 'دانا دارد می‌سازد... صبر کن' };
 
+  // صدا - اول بشنو
   if (hasFile && (fileType === 'audio' || fileType === 'voice' || req.body.audioBase64)) {
+    const heard = await transcribeVoice(req.body.fileBase64 || req.body.audioBase64, req.body.fileName);
+    if (heard) return res.json({ reply: heard, type: 'voice', transcription: heard, fileReceived: true, caption: caption, status: 'done', downloadUrl: '' });
     const script = buildVoiceScript(promptDari || caption || 'صدای شما');
     return res.json({ reply: 'صدای شما رسید. این هم متن آن است.', type: 'voice', voiceScript: script, fileReceived: true, caption: caption, status: 'done', downloadUrl: '' });
   }
@@ -454,7 +477,7 @@ app.post('/translate', async (req, res) => {
 });
 
 app.post('/chat', async (req, res) => {
-  const question = req.body.message || '';
+  let question = req.body.message || ''; // let - برای گوش
   const type = req.body.type || 'fast';
   const customPrompt = req.body.systemPrompt || '';
   const history = Array.isArray(req.body.history) ? req.body.history : [];
@@ -472,14 +495,21 @@ app.post('/chat', async (req, res) => {
   const fileType = req.body.fileType || '';
   const fileName = req.body.fileName || '';
   const caption = req.body.caption || '';
+  // گوش دانا - صدا به متن، بعد جواب
+  if (hasFile && (fileType === 'audio' || fileType === 'voice' || req.body.audioBase64)) {
+    const heard = await transcribeVoice(req.body.fileBase64 || req.body.audioBase64, fileName);
+    if (!heard) return res.json({ reply: 'صدایت رسید ولی نفهمیدم. دوباره بگو؟', type: 'voice', fileReceived: true, fileName: fileName, caption: caption, status: 'done' });
+    question = heard;
+  }
   const questionWithCaption = caption ? (question + ' - کپشن: ' + caption) : question;
   const capability = detectCapability(questionWithCaption);
   const capabilityInstruction = getCapabilityInstruction(capability);
 
   const studioType = detectStudioType(question, req.body);
-  if (hasFile && (fileType === 'audio' || fileType === 'voice' || req.body.audioBase64)) {
-    return res.json({ reply: 'صدای شما رسید. این هم متن آن است.', type: 'voice', voiceScript: buildVoiceScript(questionWithCaption || 'صدای شما'), fileReceived: true, fileName: fileName, caption: caption, status: 'done' });
-  }
+  // خط قدیمی کامنت شد - گوش بالا انجام شد
+  // if (hasFile && (fileType === 'audio' || fileType === 'voice' || req.body.audioBase64)) {
+  //   return res.json({ reply: 'صدای شما رسید. این هم متن آن است.', type: 'voice', voiceScript: buildVoiceScript(questionWithCaption || 'صدای شما'), fileReceived: true, fileName: fileName, caption: caption, status: 'done' });
+  // }
   // عکس - اول ببین
   if (hasFile && (fileType === 'image' || fileType === 'remix' || req.body.imageBase64)) {
     const seen = await askGroqVision(req.body.fileBase64 || req.body.imageBase64, questionWithCaption);
@@ -499,7 +529,7 @@ app.post('/chat', async (req, res) => {
     const url = buildImageUrl(en, remixType);
     return res.json({ reply: 'این هم تصویر شما آماده شد', imageUrl: url, downloadUrl: url, type: 'remix', remixType: remixType, caption: caption, status: 'done' });
   }
-  if (studioType === 'voice') {
+  if (studioType === 'voice' && !hasFile) {
     return res.json({ reply: 'این هم تصویر شما آماده شد', type: 'voice', voiceScript: buildVoiceScript(question), caption: caption, status: 'done' });
   }
   if (isImageRequest(question, isImageFlag)) {
