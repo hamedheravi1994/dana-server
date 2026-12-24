@@ -2,9 +2,9 @@ const express = require('express');
 const cors = require('cors');
 const app = express();
 
-// فیکس جدید: برای فرستادن فایل - عکس، صدا، ویدیو از موبایل
+// آپلود فایل
 const multer = require('multer');
-const upload = multer({ limits: { fileSize: 50 * 1024 * 1024 } }); // تا 50 مگابایت
+const upload = multer({ limits: { fileSize: 50 * 1024 * 1024 } });
 
 app.use(cors());
 app.use(express.json({ limit: '50mb' }));
@@ -13,16 +13,36 @@ app.use(express.urlencoded({ limit: '50mb', extended: true }));
 // کلید فقط در سرور است
 const GROQ_KEY = process.env.GROQ_API_KEY;
 
-// فیکس جدید: اندپوینت آپلود فایل - موبایل فایل را اینجا می‌فرستد
-// استفاده در فلاتر: FormData با فیلد 'file' + فیلد 'type' = image | audio | video | voice
+// چشم دانا - دیدن عکس واقعی
+async function askGroqVision(fileBase64, caption) {
+  const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+    method: 'POST',
+    headers: { 'Authorization': `Bearer ${GROQ_KEY}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model: 'llama-3.2-11b-vision-preview',
+      temperature: 0.7,
+      max_tokens: 800,
+      messages: [
+        { role: 'system', content: 'تو دانا هستی. همیشه به دری افغانستان جواب بده. عکس را دقیق ببین و توضیح بده.' },
+        { role: 'user', content: [
+          { type: 'text', text: caption || 'این عکس را کامل توضیح بده - چی در عکس است؟' },
+          { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${fileBase64}` } }
+        ]}
+      ]
+    })
+  });
+  if (!res.ok) return '';
+  const data = await res.json();
+  return cleanAnswer(data.choices[0].message.content);
+}
+
+// آپلود فایل
 app.post('/upload', upload.single('file'), async (req, res) => {
   try {
     const type = req.body.type || 'image';
     const prompt = req.body.prompt || req.body.message || '';
-    // فیکس جدید مرحله ۲: کپشن زیر فایل - حالا متن زیر فایل هم می‌آید
     const caption = req.body.caption || req.body.text || req.body.message || '';
     const combinedPrompt = caption ? (prompt + ' - کپشن کاربر: ' + caption) : prompt;
-    // اگر فایل آمد، آن را به base64 تبدیل کن تا بعدا استفاده شود
     let fileBase64 = '';
     let fileName = '';
     let fileMime = '';
@@ -38,20 +58,21 @@ app.post('/upload', upload.single('file'), async (req, res) => {
     if (!fileBase64) {
       return res.status(400).json({ reply: 'هیچ فایلی نفرستادی. لطفاً یک عکس یا صدا انتخاب کن.', error: 'no_file' });
     }
-    // اگر عکس بود -> بازسازی کن
+    // عکس - اول ببین، بعد بازسازی
     if (type === 'image' || type === 'remix' || fileMime.startsWith('image/')) {
+      const seen = await askGroqVision(fileBase64, combinedPrompt);
+      if (seen) return res.json({ reply: seen, type: 'vision', fileName: fileName, fileReceived: true, caption: caption, status: 'done' });
       const remixType = req.body.remixType || 'enhance';
       const en = buildRemixPrompt(combinedPrompt || 'beautiful photo', remixType);
       const url = buildImageUrl(en, remixType);
-      // فیکس جدید: downloadUrl برای دکمه دانلود + caption برگردانده می‌شود
       return res.json({ reply: 'این هم تصویر شما آماده شد', imageUrl: url, downloadUrl: url, type: 'remix', remixType: remixType, fileName: fileName, fileReceived: true, caption: caption, status: 'done' });
     }
-    // اگر صدا بود -> متن گوینده بساز و بگو صدا رسید
+    // صدا
     if (type === 'audio' || type === 'voice' || fileMime.startsWith('audio/')) {
       const script = buildVoiceScript(combinedPrompt || 'صدای شما');
       return res.json({ reply: 'صدای شما رسید. این هم متن آن است.', type: 'voice', voiceScript: script, fileName: fileName, fileReceived: true, caption: caption, transcription: 'صدای شما دریافت شد. دانا آن را شنید. کپشن تو: ' + caption, status: 'done' });
     }
-    // اگر ویدیو بود
+    // ویدیو
     if (type === 'video' || fileMime.startsWith('video/')) {
       const frames = buildVideoFrames(combinedPrompt || 'video');
       return res.json({ reply: 'این هم تصویر شما آماده شد', type: 'video', videoFrames: frames, downloadUrl: frames[0] || '', voiceScript: buildVoiceScript(combinedPrompt || 'ویدیو'), fileName: fileName, fileReceived: true, caption: caption, status: 'done' });
@@ -62,7 +83,7 @@ app.post('/upload', upload.single('file'), async (req, res) => {
   }
 });
 
-// دنباله است یا پرسش جدید؟
+// دنباله است؟
 function isFollowUp(question) {
   const q = question.toLowerCase().trim()
     .replaceAll('؟', '').replaceAll('?', '').replaceAll('!', '').replaceAll('.', '').trim();
@@ -90,7 +111,7 @@ function isNewTopic(question) {
   return false;
 }
 
-// «یعنی چه» و «بله» - قلب شعور دانا
+// یعنی چه و بله
 function expandFollowUpHuman(question, currentTopic, lastEnglishSentence, lastProposal) {
   const q = question.toLowerCase().trim()
     .replaceAll('؟', '').replaceAll('?', '').replaceAll('!', '').replaceAll('.', '').trim();
@@ -167,10 +188,7 @@ function findLastProposal(history) {
   return '';
 }
 
-// ===== دانا استودیو - فوق حرفه‌ای - جدید =====
-// هیچ AI دیگری این ۳ کار را با هم ندارد: تشخیص + خلق + بازسازی
-
-// ۱. ترجمه جمله دری به انگلیسی برای سایت عکس - چون سایت عکس دری نمی‌فهمد
+// ترجمه برای عکس
 function translateImagePromptToEnglish(dariPrompt) {
   let p = String(dariPrompt || '').toLowerCase();
   const map = {
@@ -191,7 +209,7 @@ function translateImagePromptToEnglish(dariPrompt) {
   return p;
 }
 
-// ۲. تقویت جمله عکس - از یک جمله ساده، یک جمله حرفه‌ای بساز
+// تقویت عکس
 function enhanceImagePrompt(englishPrompt, style) {
   let base = englishPrompt;
   let extra = 'beautiful, high quality, detailed, realistic, photorealistic, 8k, professional photography';
@@ -203,10 +221,9 @@ function enhanceImagePrompt(englishPrompt, style) {
   return base + ', ' + extra;
 }
 
-// ۳. تشخیص نوع رسانه: عکس، ویدیو، صدا، بازسازی
+// نوع استودیو
 function detectStudioType(question, body) {
   const q = String(question || '').toLowerCase();
-  // فیکس جدید: اگر فایل فرستاده شده - اول فایل را بفهم
   if (body && (body.fileBase64 || body.imageBase64 || body.audioBase64 || body.fileUrl || body.fileType)) {
     if (body.fileType === 'audio' || body.fileType === 'voice' || (body.audioBase64 && !body.imageBase64)) return 'voice';
     if (body.fileType === 'video') return 'video';
@@ -219,7 +236,7 @@ function detectStudioType(question, body) {
   return 'text';
 }
 
-// ۴. بازسازی عکس: رنگی کن، واضح کن، کارتونی کن، قدیمی را جدید کن
+// بازسازی
 function buildRemixPrompt(originalPrompt, remixType) {
   const base = translateImagePromptToEnglish(originalPrompt);
   if (remixType === 'colorize') return base + ', colorized, vibrant colors, restored old photo';
@@ -230,7 +247,7 @@ function buildRemixPrompt(originalPrompt, remixType) {
   return base + ', enhanced, high quality, clear, beautiful';
 }
 
-// ۵. ساخت ویدیو: از یک جمله، ۴ قاب ویدیو + سناریو + متن گوینده بساز
+// قاب ویدیو
 function buildVideoFrames(prompt) {
   const base = translateImagePromptToEnglish(prompt);
   const frames = [];
@@ -242,12 +259,11 @@ function buildVideoFrames(prompt) {
   return frames;
 }
 
-// ۶. ساخت صدا: متن گوینده برای ویدیو
+// متن صدا
 function buildVoiceScript(promptDari) {
   return 'سلام. امروز می‌خواهیم در مورد ' + promptDari + ' صحبت کنیم. این یک داستان زیبا است که دانا برای شما ساخته است. امیدوارم خوشتان بیاید.';
 }
 
-// تشخیص عکس - پیشرفته
 function isImageRequest(question, isImageFlag) {
   if (isImageFlag === true) return true;
   const q = question.toLowerCase();
@@ -280,7 +296,6 @@ function extractImagePrompt(question, imagePromptFromApp, history) {
   return translateImagePromptToEnglish(p);
 }
 
-// لینک عکس بدون لوگو و بدون آدرس
 function buildImageUrl(prompt, style) {
   const enhanced = enhanceImagePrompt(prompt, style);
   const seed = Math.floor(Math.random() * 1000000);
@@ -318,16 +333,6 @@ function getEmotionInstruction(emotion) {
 
 function chooseModel(question, type) {
   const q = question.toLowerCase();
-  // فیکس جدید مرحله ۲: مدل‌های قدیمی کامنت شدند - دیگر استفاده نمی‌شوند چون Groq جوابشان نمی‌دهد
-  // if (type === 'code') return 'qwen/qwen3-32b';
-  // if (type === 'heavy') return 'openai/gpt-oss-120b';
-  // if (type === 'creative') return 'moonshotai/kimi-k2-instruct';
-  // if (type === 'fast') return 'openai/gpt-oss-20b';
-  // if (q.includes('کد') || q.includes('python') || q.includes('flutter') || q.includes('dart') || q.includes('خطا') || q.includes('error')) return 'qwen/qwen3-32b';
-  // if (question.length > 250 || q.includes('تحلیل') || q.includes('مقاله') || q.includes('استارتاپ')) return 'openai/gpt-oss-120b';
-  // if (q.includes('ایده') || q.includes('داستان') || q.includes('شعر')) return 'moonshotai/kimi-k2-instruct';
-  // return 'openai/gpt-oss-20b';
-  // مدل‌های جدید - فعال و سریع در Groq - ۲۰۲۶
   if (type === 'code') return 'llama-3.3-70b-versatile';
   if (type === 'heavy') return 'llama-3.3-70b-versatile';
   if (type === 'creative') return 'llama-3.3-70b-versatile';
@@ -356,8 +361,7 @@ function cleanAnswer(text) {
   return clean.trim();
 }
 
-// ===== دانا - قابلیت‌های برتر - جدید: دانا باید از هر AI بیشتر داشته باشد =====
-// هیچ AI دیگری همه این‌ها را با هم ندارد
+// قابلیت دانا
 function detectCapability(question) {
   const q = String(question || '').toLowerCase();
   if (q.includes('ترجمه') || q.includes('به انگلیسی') || q.includes('به فارسی') || q.includes('translate')) return 'translate';
@@ -392,51 +396,44 @@ function getCapabilityInstruction(cap) {
   return '';
 }
 
-// ===== دانا استودیو - اندپوینت جدا - جدید =====
-// موبایل می‌تواند مستقیم به /studio بفرستد: { type: 'image' | 'video' | 'voice' | 'remix', prompt, imageUrl, remixType }
+// استودیو
 app.post('/studio', async (req, res) => {
   const promptDari = req.body.prompt || req.body.message || '';
   const type = req.body.type || detectStudioType(promptDari, req.body);
   const remixType = req.body.remixType || 'enhance';
-  // فیکس جدید: اگر در استودیو فایل فرستاده شده - عکس یا صدا
   const hasFile = !!(req.body.fileBase64 || req.body.imageBase64 || req.body.audioBase64 || req.body.fileUrl);
   const fileType = req.body.fileType || '';
   const caption = req.body.caption || '';
-  // فیکس جدید: لودینگ - موبایل می‌فهمد که دانا دارد می‌سازد
   const loadingMsg = { status: 'processing', message: 'دانا دارد می‌سازد... صبر کن' };
 
-  // فیکس جدید: اگر فایل صدا فرستادی -> بگو صدا رسید
   if (hasFile && (fileType === 'audio' || fileType === 'voice' || req.body.audioBase64)) {
     const script = buildVoiceScript(promptDari || caption || 'صدای شما');
     return res.json({ reply: 'صدای شما رسید. این هم متن آن است.', type: 'voice', voiceScript: script, fileReceived: true, caption: caption, status: 'done', downloadUrl: '' });
   }
-  // فیکس جدید: اگر فایل عکس فرستادی -> بازسازی کن
+  // عکس - اول ببین
   if (hasFile && (fileType === 'image' || fileType === 'remix' || req.body.imageBase64)) {
+    const seen = await askGroqVision(req.body.fileBase64 || req.body.imageBase64, promptDari || caption);
+    if (seen) return res.json({ reply: seen, type: 'vision', fileReceived: true, caption: caption, status: 'done' });
     const en = buildRemixPrompt(promptDari || caption || 'photo', remixType);
     const url = buildImageUrl(en, remixType);
     return res.json({ reply: 'این هم تصویر شما آماده شد', imageUrl: url, downloadUrl: url, type: 'remix', remixType: remixType, fileReceived: true, caption: caption, status: 'done' });
   }
 
-  // ۱. عکس - خلق
   if (type === 'image') {
     const en = translateImagePromptToEnglish(promptDari);
     const url = buildImageUrl(en, req.body.style || '');
-    // فیکس جدید: حالا imageUrl واقعی برمی‌گردد، نه فقط متن - قبلاً موبایل فقط متن را می‌دید و جعبه سیاه نشان می‌داد
     return res.json({ reply: 'این هم تصویر شما آماده شد', imageUrl: url, downloadUrl: url, type: 'image', prompt: en, caption: caption, status: 'done' });
   }
-  // ۲. بازسازی - عکس قدیمی را جدید کن
   if (type === 'remix') {
     const en = buildRemixPrompt(promptDari, remixType);
     const url = buildImageUrl(en, remixType);
     return res.json({ reply: 'این هم تصویر شما آماده شد', imageUrl: url, downloadUrl: url, type: 'remix', remixType: remixType, analysis: 'عکس شما را تحلیل کردم و آن را به سبک ' + remixType + ' بازسازی کردم.', caption: caption, status: 'done' });
   }
-  // ۳. ویدیو - ۴ قاب + سناریو + متن گوینده
   if (type === 'video') {
     const frames = buildVideoFrames(promptDari);
     const script = buildVoiceScript(promptDari);
     return res.json({ reply: 'این هم تصویر شما آماده شد', type: 'video', videoFrames: frames, downloadUrl: frames[0] || '', voiceScript: script, videoScript: 'قاب ۱: شروع - ' + promptDari + ' | قاب ۲: نزدیک - شخص اصلی | قاب ۳: اتفاق مهم | قاب ۴: پایان زیبا', caption: caption, status: 'done' });
   }
-  // ۴. صدا - متن گوینده + تحلیل صدا
   if (type === 'voice') {
     const script = buildVoiceScript(promptDari);
     return res.json({ reply: 'این هم تصویر شما آماده شد', type: 'voice', voiceScript: script, voiceNote: 'متن گوینده آماده است. در موبایل با دکمه پخش، دانا آن را با صدا می‌خواند.', caption: caption, status: 'done' });
@@ -444,7 +441,6 @@ app.post('/studio', async (req, res) => {
   return res.json({ reply: 'این هم تصویر شما آماده شد', status: 'done' });
 });
 
-// فیکس جدید: اندپوینت‌های جدید دانا - برای اینکه دانا از هر AI کامل‌تر باشد
 app.get('/health', (req, res) => {
   return res.json({ status: 'ok', dana: 'online', time: new Date().toISOString(), hasKey: !!GROQ_KEY });
 });
@@ -472,26 +468,22 @@ app.post('/chat', async (req, res) => {
   const allowEnglish = req.body.allowEnglish === true;
   const isImageFlag = req.body.isImage === true;
   const imagePromptFromApp = req.body.imagePrompt || '';
-  // فیکس جدید: فایل‌هایی که از موبایل می‌آیند - عکس، صدا، ویدیو
   const hasFile = !!(req.body.fileBase64 || req.body.imageBase64 || req.body.audioBase64 || req.body.fileUrl);
   const fileType = req.body.fileType || '';
   const fileName = req.body.fileName || '';
-  // فیکس جدید مرحله ۲: کپشن زیر فایل در چت هم می‌آید
   const caption = req.body.caption || '';
   const questionWithCaption = caption ? (question + ' - کپشن: ' + caption) : question;
-  // فیکس جدید: قابلیت دانا را تشخیص بده - ترجمه، خلاصه، کد، ایده...
   const capability = detectCapability(questionWithCaption);
   const capabilityInstruction = getCapabilityInstruction(capability);
 
-  // ===== دانا استودیو در داخل چت - جدید =====
-  // اگر کاربر در چت ویدیو یا بازسازی خواست، همینجا جواب بده، نه در مدل متن
   const studioType = detectStudioType(question, req.body);
-  // فیکس جدید: اگر در چت فایل صدا فرستادی
   if (hasFile && (fileType === 'audio' || fileType === 'voice' || req.body.audioBase64)) {
     return res.json({ reply: 'صدای شما رسید. این هم متن آن است.', type: 'voice', voiceScript: buildVoiceScript(questionWithCaption || 'صدای شما'), fileReceived: true, fileName: fileName, caption: caption, status: 'done' });
   }
-  // فیکس جدید: اگر در چت فایل عکس فرستادی - رنگی کن / بهترش کن / کارتونی کن
+  // عکس - اول ببین
   if (hasFile && (fileType === 'image' || fileType === 'remix' || req.body.imageBase64)) {
+    const seen = await askGroqVision(req.body.fileBase64 || req.body.imageBase64, questionWithCaption);
+    if (seen) return res.json({ reply: seen, type: 'vision', fileReceived: true, fileName: fileName, caption: caption, status: 'done' });
     const remixType2 = req.body.remixType || (question.includes('رنگی') ? 'colorize' : question.includes('کارتون') ? 'cartoon' : 'enhance');
     const en2 = buildRemixPrompt(questionWithCaption || 'photo', remixType2);
     const url2 = buildImageUrl(en2, remixType2);
@@ -513,7 +505,6 @@ app.post('/chat', async (req, res) => {
   if (isImageRequest(question, isImageFlag)) {
     const prompt = extractImagePrompt(question, imagePromptFromApp, history);
     const imageUrl = buildImageUrl(prompt, req.body.imageStyle || '');
-    // فیکس جدید باگ ۱: حالا imageUrl + downloadUrl هر دو برمی‌گردند تا موبایل عکس واقعی را نشان بدهد، نه جعبه سیاه
     return res.json({ reply: 'این هم تصویر شما آماده شد', imageUrl: imageUrl, downloadUrl: imageUrl, imagePrompt: prompt, caption: caption, status: 'done' });
   }
 
@@ -604,8 +595,6 @@ app.post('/chat', async (req, res) => {
   }
   messages.push({ role: 'user', content: fullQuestion });
   const firstModel = chooseModel(fullQuestion, type);
-  // فیکس جدید: مدل‌های قدیمی کامنت شدند - فقط مدل‌های جدید می‌مانند
-  // const models = [firstModel, 'openai/gpt-oss-20b', 'openai/gpt-oss-120b', 'moonshotai/kimi-k2-instruct', 'qwen/qwen3-32b'];
   const models = [firstModel, 'llama-3.1-8b-instant', 'llama-3.3-70b-versatile'];
   const uniqueModels = [...new Set(models)];
   for (const model of uniqueModels) {
@@ -620,7 +609,6 @@ app.post('/chat', async (req, res) => {
         const raw = data.choices[0].message.content;
         return res.json({ reply: cleanAnswer(raw), status: 'done', capability: capability, model: model });
       }
-      // فیکس جدید: اگر مدل جواب نداد، دلیلش را در لاگ بنویس تا در Vercel ببینی
       console.log('Dana model failed: ' + model + ' status: ' + response.status);
       continue;
     } catch (e) { console.log('Dana model error: ' + model + ' ' + String(e)); continue; }
