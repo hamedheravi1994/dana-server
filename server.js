@@ -468,7 +468,7 @@ app.get('/health', (req, res) => {
   return res.json({ status: 'ok', dana: 'online', time: new Date().toISOString(), hasKey: !!GROQ_KEY });
 });
 app.get('/capabilities', (req, res) => {
-  return res.json({ capabilities: ['chat', 'translate', 'summarize', 'code', 'idea', 'teacher', 'creative', 'math', 'plan', 'advice', 'writing', 'cooking', 'health', 'knowledge', 'image', 'video', 'voice', 'remix', 'file-upload', 'caption', 'download'] });
+  return res.json({ capabilities: ['chat', 'translate', 'summarize', 'code', 'idea', 'teacher', 'creative', 'math', 'plan', 'advice', 'writing', 'cooking', 'health', 'knowledge', 'image', 'video', 'voice', 'remix', 'file-upload', 'caption', 'download', 'world'] });
 });
 app.post('/translate', async (req, res) => {
   const text = req.body.text || req.body.message || '';
@@ -504,6 +504,17 @@ app.post('/chat', async (req, res) => {
   const questionWithCaption = caption ? (question + ' - کپشن: ' + caption) : question;
   const capability = detectCapability(questionWithCaption);
   const capabilityInstruction = getCapabilityInstruction(capability);
+
+  // دانا جهان
+  if (question.includes('جهان من') || question.includes('جهانم') || question.includes('دانا جهان')) {
+    const worldName = req.body.worldName || '';
+    const userCity = req.body.userCity || '';
+    const userDream = req.body.userDream || '';
+    const en = 'beautiful futuristic world, ' + translateImagePromptToEnglish(userCity || 'city') + ', golden light, stars, hopeful future';
+    const url = buildImageUrl(en, 'cinematic');
+    const reply = (worldName ? 'این ' + worldName + ' است. ' : 'این جهان تو است. ') + 'تو اینجا هر روز قوی‌تر می‌شوی.' + (userDream ? ' رویایت یادم است: ' + userDream + '.' : '') + ' امروز چه قدمی برمی‌داریم؟';
+    return res.json({ reply: reply, imageUrl: url, downloadUrl: url, type: 'world', caption: caption, status: 'done' });
+  }
 
   const studioType = detectStudioType(question, req.body);
   // خط قدیمی کامنت شد - گوش بالا انجام شد
@@ -619,6 +630,8 @@ app.post('/chat', async (req, res) => {
   if (userName) messages.push({ role: 'system', content: 'نام کاربر این است: ' + userName + '. گاهی او را به نام صدا کن.' });
   if (userGoal) messages.push({ role: 'system', content: 'هدف کاربر این است: ' + userGoal + '. وقتی مناسب بود، به هدفش ربطش بده و تشویقش کن.' });
   if (userMood) messages.push({ role: 'system', content: 'حالت فعلی کاربر این است: ' + userMood + '. با توجه به حالش جواب بده.' });
+  // دانا جهان - حافظه کاربر
+  if (req.body.worldContext) messages.push({ role: 'system', content: 'دانا جهان کاربر: ' + req.body.worldContext });
   const safeHistory = history.slice(-10);
   for (const h of safeHistory) {
     if (h && h.role && h.content) messages.push({ role: h.role === 'assistant' ? 'assistant' : 'user', content: String(h.content) });
