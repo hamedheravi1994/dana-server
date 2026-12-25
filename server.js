@@ -11,17 +11,18 @@ app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ limit: '50mb', extended: true }));
 
 // کلید فقط در سرور است
-const GROQ_KEY = process.env.GROQ_API_KEY;
+const GROQ_KEY = (process.env.GROQ_API_KEY || '').trim();
 
 // چشم دانا - دیدن عکس واقعی
 async function askGroqVision(fileBase64, caption) {
+  try {
   const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
     method: 'POST',
     headers: { 'Authorization': `Bearer ${GROQ_KEY}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      model: 'llama-3.2-11b-vision-preview',
+      model: 'qwen/qwen3.8-27b',
       temperature: 0.7,
-      max_tokens: 800,
+      max_tokens: 4096,
       messages: [
         { role: 'system', content: 'تو دانا هستی. همیشه به دری افغانستان جواب بده. عکس را دقیق ببین و توضیح بده.' },
         { role: 'user', content: [
@@ -31,9 +32,10 @@ async function askGroqVision(fileBase64, caption) {
       ]
     })
   });
-  if (!res.ok) return '';
+  if (!res.ok) { console.log('Dana vision failed: ' + res.status + ' ' + (await res.text())); return ''; }
   const data = await res.json();
   return cleanAnswer(data.choices[0].message.content);
+  } catch (e) { console.log('Dana vision error: ' + String(e)); return ''; }
 }
 
 // گوش دانا - صدا به متن
@@ -49,7 +51,7 @@ async function transcribeVoice(fileBase64, fileName) {
       headers: { 'Authorization': `Bearer ${GROQ_KEY}` },
       body: form
     });
-    if (!res.ok) return '';
+    if (!res.ok) { console.log('Dana voice failed: ' + res.status + ' ' + (await res.text())); return ''; }
     return (await res.text()).trim();
   } catch (_) { return ''; }
 }
@@ -353,14 +355,14 @@ function getEmotionInstruction(emotion) {
 
 function chooseModel(question, type) {
   const q = question.toLowerCase();
-  if (type === 'code') return 'llama-3.3-70b-versatile';
-  if (type === 'heavy') return 'llama-3.3-70b-versatile';
-  if (type === 'creative') return 'llama-3.3-70b-versatile';
-  if (type === 'fast') return 'llama-3.1-8b-instant';
-  if (q.includes('کد') || q.includes('python') || q.includes('flutter') || q.includes('dart') || q.includes('خطا') || q.includes('error')) return 'llama-3.3-70b-versatile';
-  if (question.length > 250 || q.includes('تحلیل') || q.includes('مقاله') || q.includes('استارتاپ')) return 'llama-3.3-70b-versatile';
-  if (q.includes('ایده') || q.includes('داستان') || q.includes('شعر')) return 'llama-3.3-70b-versatile';
-  return 'llama-3.1-8b-instant';
+  if (type === 'code') return 'openai/gpt-oss-120b';
+  if (type === 'heavy') return 'openai/gpt-oss-120b';
+  if (type === 'creative') return 'openai/gpt-oss-120b';
+  if (type === 'fast') return 'openai/gpt-oss-20b';
+  if (q.includes('کد') || q.includes('python') || q.includes('flutter') || q.includes('dart') || q.includes('خطا') || q.includes('error')) return 'openai/gpt-oss-120b';
+  if (question.length > 250 || q.includes('تحلیل') || q.includes('مقاله') || q.includes('استارتاپ')) return 'openai/gpt-oss-120b';
+  if (q.includes('ایده') || q.includes('داستان') || q.includes('شعر')) return 'openai/gpt-oss-120b';
+  return 'openai/gpt-oss-20b';
 }
 
 function cleanAnswer(text) {
@@ -517,10 +519,7 @@ app.post('/chat', async (req, res) => {
   }
 
   const studioType = detectStudioType(question, req.body);
-  // خط قدیمی کامنت شد - گوش بالا انجام شد
-  // if (hasFile && (fileType === 'audio' || fileType === 'voice' || req.body.audioBase64)) {
-  //   return res.json({ reply: 'صدای شما رسید. این هم متن آن است.', type: 'voice', voiceScript: buildVoiceScript(questionWithCaption || 'صدای شما'), fileReceived: true, fileName: fileName, caption: caption, status: 'done' });
-  // }
+
   // عکس - اول ببین
   if (hasFile && (fileType === 'image' || fileType === 'remix' || req.body.imageBase64)) {
     const seen = await askGroqVision(req.body.fileBase64 || req.body.imageBase64, questionWithCaption);
@@ -638,25 +637,31 @@ app.post('/chat', async (req, res) => {
   }
   messages.push({ role: 'user', content: fullQuestion });
   const firstModel = chooseModel(fullQuestion, type);
-  const models = [firstModel, 'llama-3.1-8b-instant', 'llama-3.3-70b-versatile'];
+  const models = [firstModel, 'openai/gpt-oss-20b', 'openai/gpt-oss-120b', 'qwen/qwen3.8-27b'];
   const uniqueModels = [...new Set(models)];
+  let lastError = '';
   for (const model of uniqueModels) {
     try {
+      const body = { model: model, temperature: 0.75, max_tokens: 4096, messages: messages };
+      if (model.startsWith('openai/')) body.reasoning_effort = 'low';
       const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
         method: 'POST',
         headers: { 'Authorization': `Bearer ${GROQ_KEY}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model: model, temperature: 0.75, max_tokens: 800, messages: messages }),
+        body: JSON.stringify(body),
       });
       if (response.ok) {
         const data = await response.json();
         const raw = data.choices[0].message.content;
-        return res.json({ reply: cleanAnswer(raw), status: 'done', capability: capability, model: model });
+        if (raw && raw.trim()) return res.json({ reply: cleanAnswer(raw), status: 'done', capability: capability, model: model });
+        lastError = 'empty reply from ' + model;
+        continue;
       }
-      console.log('Dana model failed: ' + model + ' status: ' + response.status);
+      lastError = model + ' status: ' + response.status + ' error: ' + (await response.text());
+      console.log('Dana model failed: ' + lastError);
       continue;
-    } catch (e) { console.log('Dana model error: ' + model + ' ' + String(e)); continue; }
+    } catch (e) { lastError = model + ' ' + String(e); console.log('Dana model error: ' + lastError); continue; }
   }
-  res.status(500).json({ reply: 'متأسفانه نتوانستم وصل شوم. لطفاً اتصال اینترنت خود را بررسی نمایید.' });
+  res.status(500).json({ reply: 'متأسفانه نتوانستم وصل شوم. لطفاً اتصال اینترنت خود را بررسی نمایید.', error: lastError, hasKey: !!GROQ_KEY });
 });
 
 const PORT = process.env.PORT || 3000;
